@@ -1,7 +1,7 @@
 <!-- Mindbench: desktop app for the Lumo Code coding agent.
      Copyright (C) 2026 wwoutt. Licensed under the GNU GPL v3 or later; see LICENSE. -->
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import { call, openLumoChat, pickFolder } from "./lib/bridge";
 import { CHAT_ARGS, chatDir } from "./lib/chat";
 import { agentFor, agents, errorMessage, type SessionView } from "./lib/agent";
@@ -16,8 +16,12 @@ import { startUsagePolling, usage } from "./lib/usage";
 import { startUpdateChecks } from "./lib/updater";
 import PlanBadge from "./components/PlanBadge.vue";
 import type { SkillInfo } from "./components/Composer.vue";
+import SearchView from "./components/SearchView.vue";
+import CommandPalette, { type Command } from "./components/CommandPalette.vue";
+import { actionFor, keysOf, type Action } from "./lib/shortcuts";
+import { checkForUpdates } from "./lib/updater";
 
-type View = "welcome" | "chat" | "extensions" | "settings" | "usage";
+type View = "welcome" | "chat" | "extensions" | "settings" | "usage" | "search";
 const view = ref<View>("welcome");
 const activeProject = ref<string | null>(projects.list[0] ?? null);
 const area = ref<"chat" | "code">(localStorage.getItem("mindbench.area") === "chat" ? "chat" : "code");
@@ -28,6 +32,10 @@ const session = shallowRef<SessionView | null>(null);
 const skills = ref<SkillInfo[]>([]);
 const lumoFound = ref<string | null>("…");
 const failure = ref("");
+const chatView = ref<InstanceType<typeof ChatView>>();
+const paletteOpen = ref(false);
+/** Mindbench's own plan-check sessions are left out of search. */
+const planDir = ref<string | null>(null);
 
 const agent = computed(() => (currentCwd.value ? agents.get(currentCwd.value) ?? null : null));
 
@@ -79,6 +87,102 @@ async function openSession(cwd: string, id: string) {
   if (s) session.value = s;
 }
 
+/** Opens a session found by search, in Chat or in its project. */
+async function openFound(cwd: string, id: string) {
+  if (cwd === chatCwd.value) {
+    if (area.value !== "chat") await setArea("chat");
+  } else {
+    if (!projects.list.includes(cwd)) projects.list.unshift(cwd);
+    if (area.value !== "code") {
+      area.value = "code";
+      localStorage.setItem("mindbench.area", "code");
+    }
+    if (activeProject.value !== cwd) await selectProject(cwd);
+  }
+  await openSession(cwd, id);
+}
+
+function newHere() {
+  const cwd = area.value === "chat" ? chatCwd.value : activeProject.value;
+  if (cwd) void newSession(cwd);
+  else if (area.value === "code") void addProject();
+}
+
+function doAction(a: Action) {
+  switch (a) {
+    case "palette":
+      paletteOpen.value = !paletteOpen.value;
+      break;
+    case "new":
+      newHere();
+      break;
+    case "search":
+      view.value = "search";
+      break;
+    case "settings":
+      view.value = "settings";
+      break;
+    case "chat":
+      void setArea("chat");
+      break;
+    case "code":
+      void setArea("code");
+      break;
+    case "export":
+      if (view.value === "chat") void chatView.value?.exportChat();
+      break;
+    case "changes":
+      if (view.value === "chat" && area.value === "code") chatView.value?.toggleChanges();
+      break;
+  }
+}
+
+function onKey(e: KeyboardEvent) {
+  const a = actionFor(e);
+  if (!a) return;
+  e.preventDefault();
+  if (a !== "palette") paletteOpen.value = false;
+  doAction(a);
+}
+
+const commands = computed<Command[]>(() => {
+  const list: Command[] = [
+    { id: "new", label: t(area.value === "chat" ? "newChat" : "newSession"), keys: keysOf("new"), run: newHere },
+    { id: "search", label: t("searchTitle"), keys: keysOf("search"), run: () => doAction("search") },
+  ];
+  if (view.value === "chat" && session.value) {
+    if (area.value === "code") list.push({ id: "changes", label: t("cmdChanges"), keys: keysOf("changes"), run: () => doAction("changes") });
+    list.push({ id: "export", label: t("cmdExport"), keys: keysOf("export"), run: () => doAction("export") });
+  }
+  list.push(
+    area.value === "chat"
+      ? { id: "code", label: t("cmdCode"), keys: keysOf("code"), run: () => doAction("code") }
+      : { id: "chat", label: t("cmdChat"), keys: keysOf("chat"), run: () => doAction("chat") },
+    { id: "lumo-chat", label: t("openLumoChat"), run: () => void openLumoChat() },
+    { id: "add", label: t("addProject"), run: () => void addProject() },
+    { id: "usage", label: t("usageTitle"), run: () => (view.value = "usage") },
+    { id: "extensions", label: t("extensions"), run: () => (view.value = "extensions") },
+    { id: "settings", label: t("settings"), keys: keysOf("settings"), run: () => (view.value = "settings") },
+    { id: "updates", label: t("cmdUpdates"), run: () => ((view.value = "settings"), void checkForUpdates()) },
+  );
+  for (const p of projects.list) {
+    const name = p.split(/[\\/]/).filter(Boolean).pop() ?? p;
+    list.push({ id: "p:" + p, label: t("cmdProject", { n: name }), detail: p, run: () => void openProject(p) });
+  }
+  for (const s of agent.value?.sessionList.slice(0, 15) ?? []) {
+    const cwd = currentCwd.value!;
+    list.push({ id: "s:" + s.sessionId, label: t("cmdOpenSession", { n: s.title ?? s.sessionId.slice(0, 8) }), run: () => void openSession(cwd, s.sessionId) });
+  }
+  return list;
+});
+
+async function openProject(p: string) {
+  if (area.value !== "code") await setArea("code");
+  await selectProject(p);
+  session.value = null;
+  view.value = "welcome";
+}
+
 async function addProject() {
   const dir = await pickFolder();
   if (!dir) return;
@@ -103,12 +207,15 @@ async function retry() {
 }
 
 onMounted(async () => {
+  window.addEventListener("keydown", onKey);
+  void call<string>("plan_check_dir").then((d) => (planDir.value = d), () => {});
   startUpdateChecks();
   lumoFound.value = await call<string | null>("lumo_path", { lumo: settings.lumoPath || null });
   if (lumoFound.value) startUsagePolling();
   chatCwd.value = await chatDir().catch(() => null);
   if (lumoFound.value) await setArea(area.value);
 });
+onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 </script>
 
 <template>
@@ -127,7 +234,9 @@ onMounted(async () => {
       @remove-project="removeProject"
       @select-project="selectProject"
       @view="(v) => { view = v; if (v === 'extensions') loadSkills(); }"
+      @palette="paletteOpen = true"
     />
+    <CommandPalette v-if="paletteOpen" :commands="commands" @close="paletteOpen = false" />
 
     <main class="main">
       <div v-if="failure || agent?.status === 'error' || agent?.status === 'stopped'" class="banner">
@@ -135,9 +244,10 @@ onMounted(async () => {
         <button class="btn" @click="retry">{{ t("restart") }}</button>
       </div>
 
-      <ChatView v-if="view === 'chat' && session && agent" :agent="agent" :session="session" :skills="area === 'chat' ? [] : skills" :chat="area === 'chat'" @open-usage="view = 'usage'" />
+      <ChatView v-if="view === 'chat' && session && agent" ref="chatView" :agent="agent" :session="session" :skills="area === 'chat' ? [] : skills" :chat="area === 'chat'" @open-usage="view = 'usage'" />
       <SettingsView v-else-if="view === 'settings'" />
-      <UsageView v-else-if="view === 'usage'" />
+      <SearchView v-else-if="view === 'search'" :chat-cwd="chatCwd" :skip-cwd="planDir" @open="openFound" />
+      <UsageView v-else-if="view === 'usage'" @local-model="view = 'settings'" />
       <ExtensionsView v-else-if="view === 'extensions'" :project="activeProject" :skills="skills" @skills-changed="loadSkills" />
       <section v-else-if="area === 'chat'" class="welcome">
         <img src="/mindbench.svg" alt="" width="72" height="72" />

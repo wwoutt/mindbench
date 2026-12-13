@@ -6,6 +6,8 @@ import { t } from "../lib/i18n";
 import { settings } from "../lib/settings";
 import { band, limitRows, usage as totals } from "../lib/usage";
 import LimitBars from "./LimitBars.vue";
+import { call } from "../lib/bridge";
+import { formatBytes, matchFiles, MAX_IMAGE, MAX_TEXT, mentionAt, mentionsIn, readAttachment, type Attachment } from "../lib/attachments";
 
 export interface SkillInfo {
   name: string;
@@ -22,21 +24,63 @@ const props = defineProps<{
   usage: { used: number; size: number; cost?: { amount: number; currency: string } | null } | null;
   /** A chat without a project: always read-only, so no mode picker. */
   chat?: boolean;
+  /** The project folder, for `@` file mentions (none in a chat). */
+  cwd?: string | null;
 }>();
-const emit = defineEmits<{ send: [text: string]; stop: []; option: [id: string, value: string]; openUsage: [] }>();
+const emit = defineEmits<{
+  send: [text: string, attachments: Attachment[], mentions: string[]];
+  stop: [];
+  option: [id: string, value: string];
+  openUsage: [];
+}>();
 
 const text = ref("");
 const area = ref<HTMLTextAreaElement>();
+const fileInput = ref<HTMLInputElement>();
 const picked = ref(0);
+const caret = ref(0);
+const attachments = ref<Attachment[]>([]);
+const attachError = ref("");
+// Counts dragenter/dragleave, which also fire for every child the drag passes over.
+const dragDepth = ref(0);
+const dragging = computed(() => dragDepth.value > 0);
+const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
+
+// The project's files, for `@`: loaded when `@` is first typed, kept for a minute.
+const files = ref<string[]>([]);
+let filesFor = "";
+let filesAt = 0;
+async function loadFiles() {
+  const cwd = props.cwd;
+  if (!cwd || (filesFor === cwd && Date.now() - filesAt < 60_000)) return;
+  filesFor = cwd;
+  filesAt = Date.now();
+  try {
+    files.value = await call<string[]>("project_files", { cwd });
+  } catch {
+    files.value = [];
+  }
+}
 
 interface Suggestion {
   label: string;
   description: string;
   insert: string;
-  kind: "command" | "skill";
+  kind: "command" | "skill" | "file";
 }
 
+const mention = computed(() => (props.cwd ? mentionAt(text.value, caret.value) : null));
+watch(mention, (m) => m && void loadFiles());
+
 const suggestions = computed<Suggestion[]>(() => {
+  if (mention.value) {
+    return matchFiles(files.value, mention.value.query).map((f) => ({
+      label: f.slice(f.lastIndexOf("/") + 1),
+      description: f,
+      insert: "@" + f + " ",
+      kind: "file" as const,
+    }));
+  }
   const m = /^\/(\S*)$/.exec(text.value);
   if (!m) return [];
   const q = m[1].toLowerCase();
@@ -65,19 +109,72 @@ function autosize() {
 }
 
 function choose(s: Suggestion) {
-  text.value = s.insert;
+  let pos = s.insert.length;
+  if (s.kind === "file" && mention.value) {
+    const { start } = mention.value;
+    text.value = text.value.slice(0, start) + s.insert + text.value.slice(caret.value);
+    pos = start + s.insert.length;
+  } else {
+    text.value = s.insert;
+  }
   void nextTick(() => {
     area.value?.focus();
+    area.value?.setSelectionRange(pos, pos);
+    caret.value = pos;
     autosize();
   });
 }
 
+function trackCaret() {
+  caret.value = area.value?.selectionStart ?? text.value.length;
+}
+
+const canSend = computed(() => !!text.value.trim() || attachments.value.length > 0);
+
 function send() {
+  if (!canSend.value || props.busy) return;
   const v = text.value.trim();
-  if (!v || props.busy) return;
-  emit("send", v);
+  emit("send", v, attachments.value, mentionsIn(v, new Set(files.value)));
   text.value = "";
+  attachments.value = [];
+  attachError.value = "";
   void nextTick(autosize);
+}
+
+async function addFiles(list: FileList | File[] | null | undefined) {
+  attachError.value = "";
+  for (const file of Array.from(list ?? [])) {
+    try {
+      attachments.value.push(await readAttachment(file));
+    } catch (e) {
+      const max = formatBytes(file.type.startsWith("image/") ? MAX_IMAGE : MAX_TEXT);
+      attachError.value = e === "too-big" ? t("attachTooBig", { name: file.name, max }) : t("attachUnsupported", { name: file.name || "?" });
+    }
+  }
+}
+
+function onPaste(e: ClipboardEvent) {
+  const pasted = Array.from(e.clipboardData?.files ?? []);
+  if (!pasted.length) return; // plain text: the textarea pastes it itself
+  e.preventDefault();
+  void addFiles(pasted);
+}
+
+function onDrop(e: DragEvent) {
+  dragDepth.value = 0;
+  if (!e.dataTransfer?.files.length) return;
+  e.preventDefault();
+  void addFiles(e.dataTransfer.files);
+}
+
+function onPick(e: Event) {
+  const input = e.target as HTMLInputElement;
+  void addFiles(input.files);
+  input.value = "";
+}
+
+function imageUrl(a: Attachment): string {
+  return `data:${a.mimeType};base64,${a.data}`;
 }
 
 function onKey(e: KeyboardEvent) {
@@ -112,7 +209,15 @@ defineExpose({ focus: () => area.value?.focus() });
 </script>
 
 <template>
-  <div class="composer">
+  <div
+    class="composer"
+    :class="{ dragging }"
+    @dragenter="hasFiles($event) && dragDepth++"
+    @dragleave="hasFiles($event) && (dragDepth = Math.max(0, dragDepth - 1))"
+    @dragover="hasFiles($event) && $event.preventDefault()"
+    @drop="onDrop"
+  >
+    <div v-if="dragging" class="drop-hint">{{ t("dropHere") }}</div>
     <div v-if="suggestions.length" class="suggest">
       <button
         v-for="(s, i) in suggestions"
@@ -121,20 +226,34 @@ defineExpose({ focus: () => area.value?.focus() });
         :class="{ on: i === picked }"
         @mousedown.prevent="choose(s)"
       >
-        <span class="suggest-kind">{{ s.kind === "skill" ? t("skills") : "" }}</span>
+        <span class="suggest-kind">{{ s.kind === "skill" ? t("skills") : s.kind === "file" ? "@" : "" }}</span>
         <span class="suggest-label">{{ s.label }}</span>
         <span class="suggest-desc">{{ s.description }}</span>
       </button>
     </div>
+    <div v-if="attachments.length" class="attachments">
+      <div v-for="(a, i) in attachments" :key="i" class="attachment" :title="a.name">
+        <img v-if="a.kind === 'image'" :src="imageUrl(a)" alt="" />
+        <span v-else class="att-icon">📄</span>
+        <span class="att-name">{{ a.name }}</span>
+        <button class="att-x" :aria-label="t('remove')" @click="attachments.splice(i, 1)">×</button>
+      </div>
+    </div>
+    <p v-if="attachError" class="bad small att-error">{{ attachError }}</p>
     <textarea
       ref="area"
       v-model="text"
       rows="1"
       :placeholder="t(chat ? 'chatPlaceholder' : 'placeholder')"
-      @input="autosize"
+      @input="autosize(); trackCaret()"
+      @keyup="trackCaret"
+      @click="trackCaret"
       @keydown="onKey"
+      @paste="onPaste"
     />
     <div class="composer-bar">
+      <button class="icon-btn" :title="t('attach')" :aria-label="t('attach')" @click="fileInput?.click()">📎</button>
+      <input ref="fileInput" type="file" multiple hidden @change="onPick" />
       <label v-for="o in selects" :key="o.id" class="opt" :title="o.description ?? ''">
         <span>{{ o.category === "mode" ? t("mode") : o.category === "model" ? t("model") : o.name }}</span>
         <select :value="(o as any).currentValue" @change="emit('option', o.id, ($event.target as HTMLSelectElement).value)">
@@ -165,7 +284,7 @@ defineExpose({ focus: () => area.value?.focus() });
         </template>
       </div>
       <button v-if="busy" class="btn danger" @click="emit('stop')">■ {{ t("stop") }}</button>
-      <button v-else class="btn primary" :disabled="!text.trim()" @click="send">{{ t("send") }} ↵</button>
+      <button v-else class="btn primary" :disabled="!canSend" @click="send">{{ t("send") }} ↵</button>
     </div>
   </div>
 </template>

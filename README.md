@@ -27,6 +27,25 @@ the agent's plan, usage bars, and screens for skills, plugins and MCP servers.
   tool calls show as cards, file edits as diffs, and nothing is changed without your
   permission (unless you pick another mode). The agent's plan is shown above the
   message box.
+- **Backup AIs**: put several AIs in order (Lumo, Claude, OpenAI, OpenRouter, a
+  local model). When one runs out of tokens, credits or its limit, Mindbench goes on
+  with the next one in the same conversation.
+- **Local model in one click**: Mindbench finds Ollama or LM Studio on your
+  computer, lists their models and uses the one you pick; with Ollama it can download
+  one for you. Free, and your conversations stay on your computer. See
+  [Local model](#local-model).
+- **Images and files in a message**: paste or drop screenshots and text files into
+  the message box, or use the 📎 button. Type `@` to point Lumo at a file in the
+  project.
+- **Changes per session**: a panel lists every file Lumo changed in the session,
+  with buttons to open it in your editor, show it in its folder, or revert it. A
+  revert only happens while the file is still exactly as Lumo left it, so your own
+  later edits are never overwritten.
+- **Search all conversations**, in Chat and every project, and open a result.
+- **Notifications** when Lumo finishes a long task (15 seconds or more) or asks for
+  permission while you work in another window.
+- **Export a conversation as Markdown**, with messages, tool calls and diffs.
+- **Command palette and shortcuts**: Ctrl+K (⌘K on a Mac) for every action.
 - **Chat**: conversations without a project, read-only, through Lumo Code. Or open
   **Lumo's own chat** (lumo.proton.me) in a window of its own, which works with any
   Proton account, the free plan too.
@@ -34,8 +53,8 @@ the agent's plan, usage bars, and screens for skills, plugins and MCP servers.
   when they reset, in the sidebar and behind the ring next to the message box.
   Lumo's own remaining limits appear there too when Lumo sends them.
 - **Skills, plugins and MCP servers**: list, add and create them, using Lumo Code's
-  own folders and commands. **Skills written for Claude work too**: see
-  [Claude skills](#claude-skills).
+  own folders and commands. **Skills written for Claude work too**, and Mindbench
+  links yours in a few clicks: see [Claude skills](#claude-skills).
 - **Updates from GitHub**: Mindbench checks for a newer version and installs it in
   one click. Every update is signed and checked before it is installed.
 - Dutch and English, dark and light.
@@ -70,7 +89,8 @@ the agent's plan, usage bars, and screens for skills, plugins and MCP servers.
    ```
 
    Lumo Code with Lumo as the model needs a Proton plan that includes the Lumo API.
-   On the free plan, use **Open Lumo chat**, or another provider.
+   On the free plan, use **Open Lumo chat**, another provider, or a free
+   [local model](#local-model) (no sign-in needed).
 
 ## Claude skills
 
@@ -85,10 +105,16 @@ and under **Skills & plugins**.
 | `.claude/skills/<name>/` in a project | yes, in that project, nothing to do |
 | `.lumo/skills/` or `.agents/skills/` in a project | yes, in that project |
 | `~/.lumo/skills/<name>/` | yes, in every project and chat |
-| `~/.claude/skills/<name>/` (your personal Claude skills) | not by itself: copy or link it to `~/.lumo/skills/` |
-| Skills inside Claude plugins | not by itself: copy or link the skill folder to `~/.lumo/skills/` |
+| `~/.claude/skills/<name>/` (your personal Claude skills) | after linking it (see below) |
+| Skills inside installed Claude plugins | after linking it (see below) |
 
-To make all your personal Claude skills available in every project:
+**Linking your Claude skills:** open **Skills & plugins**. Under **Claude skills**
+Mindbench lists the skills it finds in `~/.claude` (your own and those of installed
+plugins). Tick the ones you want, or **Select all**, and click **Link**. Mindbench puts
+a link to each skill's folder in `~/.lumo/skills`, so Lumo uses it in every project
+and chat. **Unlink** removes only that link; Claude's own folders are never changed.
+
+Without Mindbench, the same in a terminal:
 
 ```bash
 mkdir -p ~/.lumo/skills
@@ -101,19 +127,84 @@ picks a skill by its description, as Claude does. Instructions in a skill that n
 Claude-only tools are read by Lumo as plain text, so a skill that depends on such a
 tool may need a small edit.
 
+## Backup AIs
+
+In **Settings > AIs and backups** you set a main AI and as many backups as you like,
+in order. Each one is a Lumo Code provider with a model: Lumo, Claude (`anthropic`),
+OpenAI, OpenRouter, Ollama or LM Studio.
+
+When the AI in use can't go on, Mindbench starts Lumo Code with the next AI, opens
+the same conversation there and asks it to carry on. The new AI gets the whole
+conversation so far. A note in the conversation says which AI took over and why.
+
+Mindbench moves on when:
+
+- the AI has no tokens, credits or quota left (HTTP 402 or 429, "insufficient
+  credits", "exceeded your quota", a usage limit);
+- your Lumo plan doesn't include the Lumo API;
+- the AI isn't set up (no API key, not signed in, HTTP 401 or 403).
+
+Lumo Code itself waits and tries again up to 10 times when an AI is rate limited.
+Mindbench doesn't wait when the reason is used-up tokens or credits, or when the
+wait is 20 seconds or more; it switches at once. Other errors (a file that isn't
+there, a context that's too long) don't switch.
+
+The chat header shows which AI is working; pick another there to switch by hand.
+Switch off **Switch by itself** to get a "Continue with the next AI" button instead.
+The next session starts with the main AI again.
+
+Keys are set as before, with `lumo setup` or as environment variables (for example
+`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`); Mindbench doesn't store
+them. A local model needs no key and makes a free last backup: use **As backup** in
+the local model list.
+
+## Keyboard shortcuts
+
+| Keys | Does |
+|---|---|
+| Ctrl+K | Command palette: every action, project and recent session |
+| Ctrl+N | New session (or new chat) |
+| Ctrl+Shift+F | Search all conversations |
+| Ctrl+1 / Ctrl+2 | Chat / Code |
+| Ctrl+J | Changes in this session |
+| Ctrl+Shift+E | Export the conversation as Markdown |
+| Ctrl+, | Settings |
+
+On a Mac, use ⌘ instead of Ctrl.
+
+## Local model
+
+A model on your own computer costs nothing, needs no account and keeps your
+conversations off the internet. Lumo Code talks to [Ollama](https://ollama.com) and
+[LM Studio](https://lmstudio.ai); Mindbench sets that up for you.
+
+1. Install and start Ollama or LM Studio.
+2. In Mindbench, open **Settings**. Under **Local model** it shows what it finds.
+3. With Ollama, pick a suggested model (or type a name from the
+   [Ollama library](https://ollama.com/library)) and click **Download**. In LM Studio,
+   download and load a model in LM Studio itself, then click **Search again**.
+4. Click **Use** next to a model. New sessions and chats use it from then on.
+
+Mindbench only contacts `127.0.0.1` for this, at the addresses Lumo Code's `ollama`
+(port 11434) and `lmstudio` (port 1234) providers use. Local models are slower and
+less capable than Lumo or Claude, especially without a fast graphics card; pick one
+that handles tool calls (the suggestions do).
+
 ## Your keys and privacy
 
 - **Mindbench stores no API keys and never reads them.** Keys stay where Lumo Code
   keeps them: in `~/.lumo` (set with `lumo login` / `lumo setup`) or in environment
   variables. Of Lumo Code's settings, Mindbench only reads `provider` and `model`
-  from `~/.lumo/config.json`.
+  from `~/.lumo/config.json`. For Claude skills it reads only the `SKILL.md` files in
+  `~/.claude`, never Claude's sign-in or settings.
 - Conversations are stored by Lumo Code on your computer (`~/.lumo/sessions`). When
   you are signed in to Lumo, Lumo Code also keeps an end-to-end encrypted copy in your
   Lumo account; switch on **Local only** in Settings to stop that.
 - The Lumo chat window is Proton's own website. It gets none of Mindbench's
   permissions, so the site can't reach your files or the app.
 - Apart from the Lumo chat window, Mindbench itself connects only to GitHub, to look
-  for updates (switch off in Settings > Updates). Lumo Code connects to the
+  for updates (switch off in Settings > Updates), and to Ollama and LM Studio on your
+  own computer (`127.0.0.1`) when you open Settings. Lumo Code connects to the
   provider you chose, as it does without Mindbench.
 
 ### For contributors: keeping secrets out of the repository
@@ -211,12 +302,15 @@ it call a tool, so permission prompts and diffs can be seen.
    the private signing key, kept outside the repository) and
    `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (empty if it has none). Keep a backup of the
    private key: without it, installed copies can never be updated again.
-2. `npm version 0.2.0` sets the version in `package.json`, `Cargo.toml` and
-   `Cargo.lock`, commits and tags `v0.2.0`.
-3. `git push --follow-tags`. The Release workflow checks for secrets, runs the tests,
+2. Write what changed in `CHANGELOG.md` and rename its `## Unreleased` heading to the
+   new version, e.g. `## 0.3.0`. That text becomes the release text on GitHub and the
+   "What's new" text Mindbench shows before updating.
+3. `npm version 0.3.0` checks that the changelog has that section, sets the version in
+   `package.json`, `Cargo.toml` and `Cargo.lock`, commits and tags `v0.3.0`.
+4. `git push --follow-tags`. The Release workflow checks for secrets, runs the tests,
    builds every platform and makes a draft release with the signed files and
    `latest.json`.
-4. Check the draft on GitHub and publish it. Installed copies see it from then on.
+5. Check the draft on GitHub and publish it. Installed copies see it from then on.
    The tag holds the exact source of the release.
 
 ### Layout
@@ -225,15 +319,28 @@ it call a tool, so permission prompts and diffs can be seen.
 |---|---|
 | `src-tauri/src/lib.rs` | Starts `lumo acp`, passes its JSON-RPC lines, runs `lumo` commands, skills, chat folder, Lumo chat window |
 | `src-tauri/src/usage.rs` | Reads token use and limits from Lumo Code's session files |
+| `src-tauri/src/local.rs` | Finds Ollama and LM Studio, downloads Ollama models |
+| `src-tauri/src/claude.rs` | Finds Claude skills and links them into `~/.lumo/skills` |
+| `src-tauri/src/files.rs` | Project files for `@`, reverting a file, opening files, saving an export |
+| `src-tauri/src/search.rs` | Search in Lumo Code's session files |
 | `src/lib/rpc.ts` | JSON-RPC 2.0 over newline-delimited JSON |
 | `src/lib/transcript.ts` | Turns ACP `session/update` into the chat's items |
 | `src/lib/agent.ts` | One connection per folder: sessions, prompts, permissions, options |
 | `src/lib/chat.ts` | Options and folder for chats |
 | `src/lib/usage.ts` | Usage, plan check and limit bars |
 | `src/lib/updater.ts` | Update check and install |
+| `src/lib/local.ts` | Local models: find, download, use |
+| `src/lib/attachments.ts` | Images, files and `@` mentions in a message |
+| `src/lib/fallback.ts` | Backup AIs: when an AI has run out |
+| `src/components/AiChain.vue` | The list of AIs in Settings |
+| `src/lib/changes.ts` | Files changed in a session, for the changes panel |
+| `src/lib/exportMd.ts` | A conversation as Markdown |
+| `src/lib/notify.ts` | Desktop notifications |
+| `src/lib/shortcuts.ts` | Keyboard shortcuts |
 | `src/lib/bridge.ts` | Tauri calls, or the dev bridge in a browser |
 | `src/components/` | Sidebar, chat, tool cards, diffs, composer, usage, settings, skills & plugins |
-| `tools/` | Dev bridge, version sync, secret check |
+| `tools/` | Dev bridge, version sync, release notes, secret check |
+| `CHANGELOG.md` | What changed per version; the release text |
 | `.github/workflows/` | Checks on every push; release builds on a version tag |
 
 ## License

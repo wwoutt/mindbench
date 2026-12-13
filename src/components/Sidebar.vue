@@ -2,6 +2,7 @@
 <script setup lang="ts">
 import { agents } from "../lib/agent";
 import { ago, t } from "../lib/i18n";
+import { keysOf } from "../lib/shortcuts";
 import { projects } from "../lib/settings";
 import UsageCard from "./UsageCard.vue";
 import UpdateBanner from "./UpdateBanner.vue";
@@ -13,7 +14,8 @@ const emit = defineEmits<{
   addProject: [];
   removeProject: [cwd: string];
   selectProject: [cwd: string];
-  view: [name: "extensions" | "settings" | "usage"];
+  view: [name: "extensions" | "settings" | "usage" | "search"];
+  palette: [];
   area: [area: "chat" | "code"];
   lumoChat: [];
 }>();
@@ -102,6 +104,12 @@ function folderName(p: string) {
     <UsageCard :active="view === 'usage'" @open="emit('view', 'usage')" />
 
     <div class="side-bottom">
+      <button class="side-link" :class="{ on: view === 'search' }" :title="keysOf('search')" @click="emit('view', 'search')">
+        ⌕ {{ t("search") }}
+      </button>
+      <button class="side-link" :title="t('palettePlaceholder')" @click="emit('palette')">
+        ⌘ {{ t("palettePlaceholder").replace("…", "") }} <span class="side-keys">{{ keysOf("palette") }}</span>
+      </button>
       <button class="side-link" :class="{ on: view === 'extensions' }" @click="emit('view', 'extensions')">
         ✦ {{ t("extensions") }}
       </button>

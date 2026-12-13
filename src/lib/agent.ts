@@ -7,6 +7,7 @@
 import { call, on } from "./bridge";
 import { reactive } from "vue";
 import type {
+  ContentBlock,
   InitializeResponse,
   ListSessionsResponse,
   LoadSessionResponse,
@@ -20,14 +21,19 @@ import type {
 import { RpcError, RpcPeer } from "./rpc";
 import {
   addError,
+  addNotice,
   addUserMessage,
   applyUpdate,
   emptyTranscript,
   upsertTool,
   type TranscriptState,
+  type UserAttachment,
 } from "./transcript";
-import { agentLaunch, settings } from "./settings";
+import { agentLaunch, aiChain, settings } from "./settings";
+import { aiLabel, retryNotice, switchOnRetry, switchReason } from "./fallback";
 import { notePlanError, refreshUsageSoon } from "./usage";
+import { LONG_TASK_MS, notify } from "./notify";
+import { t } from "./i18n";
 
 export interface SessionView {
   id: string;
@@ -71,6 +77,10 @@ export class AgentConnection {
   stderr: string[] = [];
   sessions = new Map<string, SessionView>();
   sessionList: SessionInfo[] = [];
+  /** Which AI of the chain (main, then backups) this process runs. */
+  aiIndex = 0;
+  /** Sessions whose attempt was stopped to move on to the next AI, with why. */
+  private switchWanted = new Map<string, string>();
   private permissionWaiters = new Map<string, (optionId: string | null) => void>();
 
   /** `extraArgs` go after the options from Settings, e.g. a harness for chats. */
@@ -95,9 +105,11 @@ export class AgentConnection {
       },
     );
     connections.set(this.key, this);
-    const launch = agentLaunch(settings);
+    const launch = agentLaunch(settings, this.ai);
     const args = opts.args ?? [...launch.args, ...this.extraArgs];
     const env = { ...launch.env, ...opts.env };
+    // The old process's exit can arrive while the new one starts: ignore it.
+    this.generation = -1;
     try {
       this.generation = await call<number>("agent_start", {
         id: this.key,
@@ -122,6 +134,40 @@ export class AgentConnection {
 
   stop() {
     void call("agent_stop", { id: this.key });
+  }
+
+  /** The AI this process runs. */
+  get ai() {
+    const chain = aiChain(settings);
+    return chain[Math.min(this.aiIndex, chain.length - 1)];
+  }
+
+  get hasNextAi(): boolean {
+    return this.aiIndex + 1 < aiChain(settings).length;
+  }
+
+  /** Restarts Lumo Code with AI number `index` of the chain. Sessions are loaded
+   *  again when next used. */
+  async useAi(index: number): Promise<void> {
+    this.aiIndex = Math.max(0, Math.min(index, aiChain(settings).length - 1));
+    this.stop();
+    await this.start();
+  }
+
+  /** The "Continue with the next AI" button (when switching by itself is off). */
+  async moveToNextAi(s: SessionView): Promise<void> {
+    s.state.canSwitchAi = false;
+    if (this.hasNextAi) await this.continueOnNextAi(s, "");
+  }
+
+  /** Moves this session on to the next AI and asks it to carry on. */
+  private async continueOnNextAi(s: SessionView, why: string): Promise<void> {
+    const from = aiLabel(this.ai, t("lumoSetting"));
+    await this.useAi(this.aiIndex + 1);
+    const to = aiLabel(this.ai, t("lumoSetting"));
+    await this.loadSession(s.id);
+    addNotice(s.state, "warning", t("aiSwitched", { from, to }), why);
+    await this.prompt(s, t("aiContinue"));
   }
 
   onStderr(line: string) {
@@ -153,6 +199,14 @@ export class AgentConnection {
     const n = params as SessionNotification;
     const s = this.session(n.sessionId);
     applyUpdate(s.state, n.update);
+    if (n.update.sessionUpdate === "agent_message_chunk" && n.update.content.type === "text" && s.busy) {
+      const retry = retryNotice(n.update.content.text);
+      if (retry && settings.autoSwitch && this.hasNextAi && switchOnRetry(retry) && !this.switchWanted.has(s.id)) {
+        // Lumo Code would wait and try again; stop and go on with the next AI instead.
+        this.switchWanted.set(s.id, retry.reason);
+        void this.peer?.notify("session/cancel", { sessionId: s.id });
+      }
+    }
     if (n.update.sessionUpdate === "session_info_update" && n.update.title) {
       const entry = this.sessionList.find((x) => x.sessionId === n.sessionId);
       if (entry) entry.title = n.update.title;
@@ -174,6 +228,7 @@ export class AgentConnection {
         rawInput: tc.rawInput,
       });
       tool.permission = { options: req.options };
+      void notify(t("notifyPermission"), tc.title ?? "");
       const optionId = await new Promise<string | null>((resolve) =>
         this.permissionWaiters.set(`${req.sessionId}/${tc.toolCallId}`, resolve),
       );
@@ -202,16 +257,28 @@ export class AgentConnection {
   }
 
   async newSession(): Promise<SessionView> {
-    const res = await this.peer!.request<NewSessionResponse>("session/new", { cwd: this.cwd, mcpServers: [] }).catch((e) => {
-      notePlanError(errorMessage(e));
-      throw e;
-    });
+    let res: NewSessionResponse;
+    const skipped: string[] = [];
+    for (;;) {
+      try {
+        res = await this.peer!.request<NewSessionResponse>("session/new", { cwd: this.cwd, mcpServers: [] });
+        break;
+      } catch (e) {
+        const msg = errorMessage(e);
+        notePlanError(msg);
+        // e.g. a Lumo plan without the API fails here, before any message.
+        if (!(settings.autoSwitch && this.hasNextAi && switchReason(msg))) throw e;
+        skipped.push(`${aiLabel(this.ai, t("lumoSetting"))}: ${msg}`);
+        await this.useAi(this.aiIndex + 1);
+      }
+    }
     const s = this.session(res.sessionId);
     s.loaded = true;
     s.state.configOptions = res.configOptions ?? [];
     s.state.modes = res.modes?.availableModes ?? [];
     s.state.currentModeId = res.modes?.currentModeId ?? null;
     this.sessionList.unshift({ sessionId: res.sessionId, cwd: this.cwd, title: null, updatedAt: new Date().toISOString() });
+    if (skipped.length) addNotice(s.state, "warning", t("aiStartedWith", { ai: aiLabel(this.ai, t("lumoSetting")) }), skipped.join("\n"));
     return s;
   }
 
@@ -238,28 +305,45 @@ export class AgentConnection {
     return s;
   }
 
-  async prompt(s: SessionView, text: string): Promise<void> {
+  /** Sends a message; `extra` are attachments and file links (see attachments.ts),
+   *  `shown` how the attachments appear in the transcript. */
+  async prompt(s: SessionView, text: string, extra: ContentBlock[] = [], shown: UserAttachment[] = []): Promise<void> {
     if (!s.loaded) await this.loadSession(s.id);
-    addUserMessage(s.state, text);
+    addUserMessage(s.state, text, shown);
     s.busy = true;
+    const started = Date.now();
+    s.state.canSwitchAi = false;
+    let moveOn: string | null = null;
     try {
       const res = await this.peer!.request<PromptResponse>("session/prompt", {
         sessionId: s.id,
-        prompt: [{ type: "text", text }],
+        prompt: [{ type: "text", text }, ...extra],
       });
-      if (res.stopReason !== "end_turn") addError(s.state, `stopReason_${res.stopReason}`);
+      moveOn = this.switchWanted.get(s.id) ?? null;
+      this.switchWanted.delete(s.id);
+      if (res.stopReason !== "end_turn" && !moveOn) addError(s.state, `stopReason_${res.stopReason}`);
       const entry = this.sessionList.find((x) => x.sessionId === s.id);
       if (entry) {
         entry.updatedAt = new Date().toISOString();
         entry.title ??= text.slice(0, 80);
       }
     } catch (e) {
-      addError(s.state, errorMessage(e));
-      notePlanError(errorMessage(e));
+      const msg = errorMessage(e);
+      notePlanError(msg);
+      if (settings.autoSwitch && this.hasNextAi && switchReason(msg)) moveOn = msg;
+      else {
+        addError(s.state, msg);
+        if (this.hasNextAi && switchReason(msg)) s.state.canSwitchAi = true;
+      }
     } finally {
       s.busy = false;
       refreshUsageSoon();
+      if (Date.now() - started >= LONG_TASK_MS) {
+        const title = this.sessionList.find((x) => x.sessionId === s.id)?.title ?? text;
+        void notify(t("notifyDone"), title.slice(0, 120));
+      }
     }
+    if (moveOn) await this.continueOnNextAi(s, moveOn);
   }
 
   async cancel(s: SessionView): Promise<void> {
@@ -312,6 +396,7 @@ export async function agentFor(cwd: string, extraArgs: string[] = []): Promise<A
 /** Stops every agent; the next use starts it again with the current settings. */
 export function restartAll() {
   for (const a of agents.values()) {
+    a.aiIndex = 0; // settings changed: start with the main AI again
     a.stop();
     a.status = "stopped";
   }

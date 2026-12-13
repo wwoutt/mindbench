@@ -6,6 +6,7 @@ import { t } from "../lib/i18n";
 import { settings } from "../lib/settings";
 import { refreshUsage } from "../lib/usage";
 import type { SkillInfo } from "./Composer.vue";
+import ClaudeSkills from "./ClaudeSkills.vue";
 
 const props = defineProps<{ project: string | null; skills: SkillInfo[] }>();
 const emit = defineEmits<{ skillsChanged: [] }>();
@@ -122,6 +123,7 @@ async function createSkill() {
           <button class="btn" @click="openPath(s.path)">{{ t("open") }}</button>
         </div>
       </div>
+      <ClaudeSkills @changed="emit('skillsChanged')" />
       <div class="card">
         <h2>{{ t("newSkill") }}</h2>
         <label class="field"><span>{{ t("skillName") }}</span><input v-model="skillName" placeholder="code-review" /></label>

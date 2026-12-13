@@ -8,7 +8,7 @@
 //   GET  /events              -> server-sent events agent://line, agent://stderr, agent://exit
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -41,11 +41,23 @@ function frontMatter(text) {
   const lines = text.split("\n");
   if (lines[0]?.trim() !== "---") return {};
   const out = {};
+  let block = null; // [key, lines] for `description: >` and the indented lines below it
+  const flush = () => block && (out[block[0]] = block[1].join(" ").split(/\s+/).filter(Boolean).join(" "), (block = null));
   for (const line of lines.slice(1)) {
     if (line.trim() === "---") break;
+    if (block && (/^\s/.test(line) || !line.trim())) {
+      block[1].push(line.trim());
+      continue;
+    }
+    flush();
     const i = line.indexOf(":");
-    if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim().replace(/^["']|["']$/g, "");
+    if (i <= 0) continue;
+    const key = line.slice(0, i).trim();
+    const value = line.slice(i + 1).trim();
+    if (["", ">", ">-", "|", "|-"].includes(value)) block = [key, []];
+    else out[key] = /^".*"$/.test(value) ? value.slice(1, -1).replace(/\\"/g, '"') : value.replace(/^'|'$/g, "");
   }
+  flush();
   return out;
 }
 
@@ -56,6 +68,57 @@ function skillsIn(dir, scope, out) {
     if (!existsSync(file)) continue;
     const fm = frontMatter(readFileSync(file, "utf8"));
     out.push({ name: fm.name ?? name, description: fm.description ?? "", path: file, scope });
+  }
+}
+
+const claudeHome = process.env.CLAUDE_CONFIG_DIR ?? path.join(home, ".claude");
+
+function findSkillDirs(dir, depth, out) {
+  if (existsSync(path.join(dir, "SKILL.md"))) return void out.push(dir);
+  if (depth === 0 || !existsSync(dir)) return;
+  const subs = readdirSync(dir, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== "marketplaces" && e.name !== "node_modules")
+    .map((e) => path.join(dir, e.name))
+    .sort()
+    .reverse();
+  for (const sub of subs) findSkillDirs(sub, depth - 1, out);
+}
+
+function claudeSkills() {
+  const target = path.join(lumoHome, "skills");
+  const found = [];
+  const personal = [];
+  findSkillDirs(path.join(claudeHome, "skills"), 3, personal);
+  const plugin = [];
+  findSkillDirs(path.join(claudeHome, "plugins"), 7, plugin);
+  for (const d of personal) found.push([d, "personal"]);
+  for (const d of plugin) found.push([d, "plugin"]);
+  const out = [];
+  for (const [dir, source] of found) {
+    const name = path.basename(dir);
+    if (out.some((s) => s.name === name)) continue;
+    const fm = frontMatter(readFileSync(path.join(dir, "SKILL.md"), "utf8"));
+    const link = path.join(target, name);
+    let exists = false;
+    try {
+      lstatSync(link);
+      exists = true;
+    } catch {}
+    let linked = false;
+    try {
+      linked = exists && realpathSync(link) === realpathSync(dir);
+    } catch {}
+    out.push({ name, description: fm.description ?? "", dir, source, linked, taken: exists && !linked });
+  }
+  return out.sort((a, b) => (a.source !== "personal") - (b.source !== "personal") || a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+}
+
+async function getJson(url) {
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(3000) });
+    return r.ok ? await r.json() : null;
+  } catch {
+    return null;
   }
 }
 
@@ -170,6 +233,161 @@ const commands = {
     const dir = path.join(home, ".local", "share", "mindbench-dev", "chats");
     mkdirSync(dir, { recursive: true });
     return dir;
+  },
+  local_models: async () => {
+    const tags = await getJson("http://127.0.0.1:11434/api/tags");
+    const lms = await getJson("http://127.0.0.1:1234/v1/models");
+    return [
+      {
+        provider: "ollama",
+        running: !!tags,
+        models: (tags?.models ?? []).map((m) => ({
+          name: m.name,
+          size: m.size ?? null,
+          detail: [m.details?.parameter_size, m.details?.quantization_level].filter(Boolean).join(" · ") || null,
+        })),
+      },
+      {
+        provider: "lmstudio",
+        running: !!lms,
+        models: (lms?.data ?? []).filter((m) => !m.id.toLowerCase().includes("embed")).map((m) => ({ name: m.id, size: null, detail: null })),
+      },
+    ];
+  },
+  ollama_pull: async ({ model }) => {
+    model = String(model ?? "").trim();
+    if (!model || /\s/.test(model)) throw "bad-model-name";
+    let res;
+    try {
+      res = await fetch("http://127.0.0.1:11434/api/pull", { method: "POST", body: JSON.stringify({ model, stream: true }) });
+    } catch {
+      throw "ollama-not-running";
+    }
+    if (!res.ok) throw `Ollama: HTTP ${res.status}`;
+    let buf = "";
+    let done = false;
+    for await (const chunk of res.body) {
+      buf += Buffer.from(chunk).toString("utf8");
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        let p;
+        try {
+          p = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (p.error) throw p.error;
+        done ||= p.status === "success";
+        emit("local://pull", { model, status: p.status ?? "", completed: p.completed ?? null, total: p.total ?? null });
+      }
+    }
+    if (!done) throw "download-stopped";
+    return null;
+  },
+  claude_skills: () => claudeSkills(),
+  link_claude_skills: ({ dirs }) => {
+    const target = path.join(lumoHome, "skills");
+    mkdirSync(target, { recursive: true });
+    const known = claudeSkills();
+    const done = [];
+    for (const dir of dirs ?? []) {
+      const s = known.find((k) => k.dir === dir);
+      if (!s || s.linked || s.taken) continue;
+      symlinkSync(s.dir, path.join(target, s.name), "dir");
+      done.push(s.name);
+    }
+    return done;
+  },
+  unlink_claude_skill: ({ dir }) => {
+    const s = claudeSkills().find((k) => k.dir === dir);
+    if (!s) throw "unknown-skill";
+    if (!s.linked) return null;
+    const link = path.join(lumoHome, "skills", s.name);
+    if (!lstatSync(link).isSymbolicLink()) throw "not-a-link";
+    rmSync(link);
+    return null;
+  },
+  project_files: ({ cwd }) => {
+    const skip = new Set(["node_modules", "target", "dist", "build", "__pycache__", "venv", "vendor"]);
+    const out = [];
+    const stack = [cwd];
+    while (stack.length && out.length < 20000) {
+      const dir = stack.pop();
+      let entries = [];
+      try {
+        entries = readdirSync(dir, { withFileTypes: true });
+      } catch {}
+      for (const e of entries) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          if (!(e.name.startsWith(".") && e.name !== ".github") && !skip.has(e.name)) stack.push(p);
+        } else if (e.isFile()) out.push(path.relative(cwd, p).split(path.sep).join("/"));
+      }
+    }
+    return out.sort();
+  },
+  revert_file: ({ cwd, path: file, expected, original }) => {
+    const root = realpathSync(cwd);
+    const full = path.join(realpathSync(path.dirname(file)), path.basename(file));
+    if (!(full + path.sep).startsWith(root + path.sep) && full !== root) throw "outside-project";
+    let current;
+    try {
+      current = readFileSync(full, "utf8");
+    } catch {
+      throw "changed-since";
+    }
+    if (current !== expected) throw "changed-since";
+    if (original == null) rmSync(full);
+    else writeFileSync(full, original);
+    return null;
+  },
+  open_path: () => null, // the browser page can't open local files
+  save_text_file: () => null, // the page downloads the file itself
+  search_sessions: ({ query, skipCwd }) => {
+    const needle = String(query ?? "").trim().toLowerCase();
+    if (needle.length < 2) return [];
+    const root = path.join(lumoHome, "sessions");
+    const flat = (t) => t.split(/\s+/).filter(Boolean).join(" ");
+    const hits = [];
+    for (const d of existsSync(root) ? readdirSync(root) : []) {
+      for (const f of readdirSync(path.join(root, d)).filter((n) => n.endsWith(".jsonl"))) {
+        const lines = readFileSync(path.join(root, d, f), "utf8").split("\n").filter(Boolean);
+        let head;
+        try {
+          head = JSON.parse(lines[0]).body;
+        } catch {
+          continue;
+        }
+        if (!head?.cwd || !head.session_id || head.cwd === skipCwd) continue;
+        const hit = { cwd: head.cwd, sessionId: head.session_id, title: "", snippet: "", role: "", matches: 0, ts: 0 };
+        for (const line of lines.slice(1)) {
+          let v;
+          try {
+            v = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          hit.ts = Math.max(hit.ts, v.ts ?? 0);
+          if (v.kind !== "user" && v.kind !== "assistant") continue;
+          const text = v.body?.text ?? "";
+          if (v.kind === "user" && !hit.title && text.trim()) hit.title = flat(text).slice(0, 80);
+          if (text.toLowerCase().includes(needle)) {
+            hit.matches++;
+            if (!hit.snippet) {
+              const t = flat(text);
+              const at = Math.max(0, t.toLowerCase().indexOf(needle));
+              const start = Math.max(0, at - 53);
+              hit.snippet = (start ? "…" : "") + t.slice(start, start + 160) + (start + 160 < t.length ? "…" : "");
+              hit.role = v.kind;
+            }
+          }
+        }
+        if (hit.matches) hits.push(hit);
+      }
+    }
+    return hits.sort((a, b) => b.ts - a.ts).slice(0, 100);
   },
   open_lumo_chat: () => null, // the browser page opens it itself
   create_skill: ({ name, description, cwd }) => {

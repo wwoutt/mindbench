@@ -45,8 +45,32 @@ export async function openLumoChat(): Promise<void> {
   window.open("https://lumo.proton.me/", "_blank");
 }
 
+/** Opens a web address in the browser, or a file with its default program (an
+ *  editor for code). Programs and scripts are shown in their folder instead. */
 export async function openExternal(target: string): Promise<void> {
-  const { openPath, openUrl } = await import("@tauri-apps/plugin-opener");
   if (!inTauri) return void window.open(target, "_blank");
-  return /^https?:\/\//.test(target) ? openUrl(target) : openPath(target);
+  if (/^https?:\/\//.test(target)) {
+    const { openUrl } = await import("@tauri-apps/plugin-opener");
+    return openUrl(target);
+  }
+  return call("open_path", { path: target });
+}
+
+/** Shows a file in the file manager. */
+export async function revealPath(path: string): Promise<void> {
+  if (!inTauri) return;
+  const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
+  return revealItemInDir(path);
+}
+
+/** Saves text through a save dialog (a download in the browser). Returns where, or
+ *  null when cancelled. */
+export async function saveTextFile(name: string, contents: string): Promise<string | null> {
+  if (inTauri) return call<string | null>("save_text_file", { name, contents });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([contents], { type: "text/markdown" }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  return name;
 }

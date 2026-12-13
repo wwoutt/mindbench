@@ -14,6 +14,10 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod claude;
+mod files;
+mod local;
+mod search;
 mod usage;
 
 struct AgentProc {
@@ -225,18 +229,41 @@ fn parse_front_matter(text: &str) -> (Option<String>, Option<String>) {
         return (None, None);
     }
     let (mut name, mut desc) = (None, None);
+    // The key whose value continues on the indented lines below (`description: >`).
+    let mut block: Option<(String, Vec<String>)> = None;
+    let mut set = |key: &str, value: String| match key {
+        "name" => name = Some(value),
+        "description" => desc = Some(value),
+        _ => {}
+    };
     for line in lines {
         if line.trim() == "---" {
             break;
         }
-        if let Some((key, value)) = line.split_once(':') {
-            let value = value.trim().trim_matches('"').trim_matches('\'').to_string();
-            match key.trim() {
-                "name" => name = Some(value),
-                "description" => desc = Some(value),
-                _ => {}
+        if let Some((_, parts)) = block.as_mut() {
+            if line.starts_with(' ') || line.starts_with('\t') || line.trim().is_empty() {
+                parts.push(line.trim().to_string());
+                continue;
             }
+            let (key, parts) = block.take().unwrap();
+            set(&key, parts.join(" ").split_whitespace().collect::<Vec<_>>().join(" "));
         }
+        if let Some((key, value)) = line.split_once(':') {
+            let value = value.trim();
+            if matches!(value, "" | ">" | ">-" | "|" | "|-") {
+                block = Some((key.trim().to_string(), Vec::new()));
+                continue;
+            }
+            let unquoted = if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+                value[1..value.len() - 1].replace("\\\"", "\"")
+            } else {
+                value.trim_matches('\'').to_string()
+            };
+            set(key.trim(), unquoted);
+        }
+    }
+    if let Some((key, parts)) = block {
+        set(&key, parts.join(" ").split_whitespace().collect::<Vec<_>>().join(" "));
     }
     (name, desc)
 }
@@ -343,6 +370,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Agents::default())
         .invoke_handler(tauri::generate_handler![
@@ -355,6 +383,16 @@ pub fn run() {
             create_skill,
             chat_dir,
             open_lumo_chat,
+            local::local_models,
+            local::ollama_pull,
+            claude::claude_skills,
+            claude::link_claude_skills,
+            claude::unlink_claude_skill,
+            files::project_files,
+            files::revert_file,
+            files::open_path,
+            files::save_text_file,
+            search::search_sessions,
             usage::lumo_config,
             usage::usage_records,
             usage::plan_check_dir,
@@ -383,6 +421,15 @@ mod tests {
         let (n, d) = parse_front_matter("---\nname: review\ndescription: \"Check a diff\"\n---\nbody");
         assert_eq!(n.as_deref(), Some("review"));
         assert_eq!(d.as_deref(), Some("Check a diff"));
+    }
+
+    #[test]
+    fn reads_folded_description() {
+        let (n, d) = parse_front_matter("---\nname: cave\ndescription: >\n  Talk short.\n  Save tokens.\nother: x\n---\n");
+        assert_eq!(n.as_deref(), Some("cave"));
+        assert_eq!(d.as_deref(), Some("Talk short. Save tokens."));
+        let (_, d) = parse_front_matter("---\ndescription: \"say \\\"hi\\\" first\"\n---\n");
+        assert_eq!(d.as_deref(), Some("say \"hi\" first"));
     }
 
     #[test]

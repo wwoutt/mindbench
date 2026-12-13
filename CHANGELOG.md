@@ -1,0 +1,48 @@
+# Changelog
+
+What changed in each version of Mindbench. The text under a version is also the
+release text on GitHub and the "What's new" text Mindbench shows before updating.
+
+## 0.3.0
+
+- **Backup AIs** (Settings > AIs and backups): sign in to several AIs and put them
+  in order. When the AI in use runs out of tokens, credits or its limit, or isn't
+  set up, Mindbench carries on with the next one in the same conversation, without
+  waiting for Lumo Code's retries. The chat header shows which AI is working and
+  lets you switch by hand. Switch off "Switch by itself" to get a button instead.
+  A local model makes a free last backup ("As backup" in the local model list).
+- **Local model in one click** (Settings): Mindbench finds Ollama and LM Studio on
+  your computer, lists their models and uses the one you pick. With Ollama it can
+  also download a model for you. Free, and your conversations stay on your computer.
+- **Claude skills** (Skills & plugins): pick the skills you have in Claude Code and
+  the Claude apps and link them to Lumo, so they work in every project and chat.
+- **Images and files in a message**: paste or drop them in the message box, or use
+  the 📎 button. Type `@` to point Lumo at a file in your project.
+- **Changes per session**: a panel (Ctrl+J) lists the files Lumo changed, with
+  buttons to open a file in your editor, show it in its folder, or revert it to how
+  it was before Lumo. Reverting only happens while the file is still as Lumo left it.
+- **Search all conversations** (Ctrl+Shift+F), in Chat and every project.
+- **Notifications** when Lumo finishes a long task or asks for permission while you
+  work in another window (switch off in Settings).
+- **Export a conversation as Markdown**.
+- **Command palette** (Ctrl+K) and keyboard shortcuts; the list is in Settings.
+- The "What's new" text now shows when Mindbench offers an update.
+- Fixed: "Open" for a skill did nothing in the desktop app.
+- Fixed: a tool card could be replaced by a later one with the same id.
+- Fixed: restarting Lumo Code quickly could close the new connection.
+
+## 0.2.0
+
+**Lantaarn is now called Mindbench**, with a new name and icon. The repository moved
+to `wwoutt/mindbench`; the old address still forwards, so Lantaarn 0.1.0 finds this
+update by itself.
+
+The app identifier changed with the name, so Mindbench starts with fresh settings:
+pick your provider again and re-add your project folders. Your conversations are
+kept by Lumo Code and are not affected.
+
+## 0.1.0
+
+First release (as Lantaarn): coding sessions with diffs and permission prompts, a
+read-only chat and Lumo's own chat, usage limits, skills, plugins and MCP servers,
+and signed updates from GitHub.

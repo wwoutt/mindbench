@@ -2,6 +2,7 @@
 // Copyright (C) 2026 wwoutt. Licensed under the GNU GPL v3 or later; see LICENSE.
 
 import { reactive, watch } from "vue";
+import type { AiEntry } from "./fallback";
 
 export interface Settings {
   provider: string;
@@ -17,6 +18,12 @@ export interface Settings {
   weeklyBudget: number;
   /** Look for a newer version on GitHub at start and every 6 hours. */
   autoUpdate: boolean;
+  /** Desktop notification when a long task ends or Lumo asks, while the app is in the background. */
+  notify: boolean;
+  /** Backup AIs, in order, used when the main AI (provider, model) runs out. */
+  backups: AiEntry[];
+  /** Switch to the next AI by itself; off: show a button instead. */
+  autoSwitch: boolean;
 }
 
 export const PROVIDERS = ["", "lumo", "anthropic", "openai", "openrouter", "ollama", "lmstudio", "mock"];
@@ -33,6 +40,9 @@ const defaults: Settings = {
   dailyBudget: 0,
   weeklyBudget: 0,
   autoUpdate: true,
+  notify: true,
+  backups: [],
+  autoSwitch: true,
 };
 
 function load<T>(key: string, fallback: T): T {
@@ -50,11 +60,17 @@ export function saveSettings() {
   localStorage.setItem("mindbench.settings", JSON.stringify(settings));
 }
 
-/** The `lumo` options that go before `acp`, and the environment, for these settings. */
-export function agentLaunch(s: Settings): { args: string[]; env: Record<string, string> } {
+/** The main AI and then the backups, in the order they are tried. */
+export function aiChain(s: Settings): AiEntry[] {
+  return [{ provider: s.provider, model: s.model }, ...s.backups.filter((b) => b.provider)];
+}
+
+/** The `lumo` options that go before `acp`, and the environment, for these
+ *  settings and the AI to use (default: the main one). */
+export function agentLaunch(s: Settings, ai: AiEntry = { provider: s.provider, model: s.model }): { args: string[]; env: Record<string, string> } {
   // No provider set: Lumo Code uses its own (from `lumo setup`).
-  const args = s.provider ? ["--provider", s.provider] : [];
-  if (s.model.trim()) args.push("--model", s.model.trim());
+  const args = ai.provider ? ["--provider", ai.provider] : [];
+  if (ai.model.trim()) args.push("--model", ai.model.trim());
   if (s.privacy) args.push("--privacy");
   if (s.webSearch) args.push("--web-search");
   if (s.reasoning) args.push("--reasoning");

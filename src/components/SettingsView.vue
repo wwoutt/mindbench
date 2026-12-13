@@ -4,19 +4,18 @@ import { onMounted, ref } from "vue";
 import { call } from "../lib/bridge";
 import { restartAll } from "../lib/agent";
 import { lang, setLang, t, type Lang } from "../lib/i18n";
-import { PROVIDERS, saveSettings, settings } from "../lib/settings";
+import { saveSettings, settings } from "../lib/settings";
 import { checkForUpdates, installUpdate, RELEASES_URL, updates } from "../lib/updater";
 import { openExternal } from "../lib/bridge";
 import Markdown from "./Markdown.vue";
+import LocalModels from "./LocalModels.vue";
+import AiChain from "./AiChain.vue";
+import { keyLabel, SHORTCUTS } from "../lib/shortcuts";
 import { refreshUsage } from "../lib/usage";
 
 const found = ref<string | null>(null);
-const lumoProvider = ref("");
 const saved = ref(false);
 
-onMounted(async () => {
-  lumoProvider.value = (await call<{ provider: string | null }>("lumo_config")).provider ?? "";
-});
 
 async function check() {
   found.value = await call<string | null>("lumo_path", { lumo: settings.lumoPath || null });
@@ -38,19 +37,9 @@ onMounted(check);
   <section class="page">
     <h1>{{ t("settings") }}</h1>
 
-    <div class="card">
-      <label class="field">
-        <span>{{ t("provider") }}</span>
-        <select v-model="settings.provider">
-          <option v-for="p in PROVIDERS" :key="p" :value="p">{{ p || t("lumoSetting") + (lumoProvider ? ` (${lumoProvider})` : "") }}</option>
-        </select>
-      </label>
-      <p class="hint">{{ t("providerHint") }}</p>
-      <label class="field">
-        <span>{{ t("modelOverride") }}</span>
-        <input v-model="settings.model" placeholder="lumo-lite, qwen3, …" />
-      </label>
-    </div>
+    <LocalModels />
+
+    <AiChain />
 
     <div class="card">
       <label class="check"><input v-model="settings.localOnly" type="checkbox" /> {{ t("localOnly") }}</label>
@@ -58,6 +47,7 @@ onMounted(check);
       <label class="check"><input v-model="settings.webSearch" type="checkbox" /> {{ t("webSearch") }}</label>
       <label class="check"><input v-model="settings.reasoning" type="checkbox" /> {{ t("reasoning") }}</label>
       <label class="check"><input v-model="settings.fullReplies" type="checkbox" /> {{ t("fullReplies") }}</label>
+      <label class="check"><input v-model="settings.notify" type="checkbox" @change="saveSettings()" /> {{ t("notify") }}</label>
     </div>
 
     <div class="card">
@@ -103,6 +93,16 @@ onMounted(check);
         <p v-if="updates.error" class="bad small">{{ updates.error }}</p>
       </template>
       <p v-else class="hint">{{ t("updateDesktopOnly") }}</p>
+    </div>
+
+    <div class="card">
+      <h2>{{ t("shortcuts") }}</h2>
+      <div class="shortcut-list">
+        <template v-for="sc in SHORTCUTS" :key="sc.keys">
+          <kbd>{{ keyLabel(sc.keys) }}</kbd><span>{{ t(sc.label).replace("…", "") }}</span>
+        </template>
+      </div>
+      <p class="hint">{{ t("shortcutsHint") }}</p>
     </div>
 
     <div class="row">

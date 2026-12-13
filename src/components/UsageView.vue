@@ -40,6 +40,7 @@ async function signIn(action: "login" | "logout") {
     await refreshUsage(true);
   }
 }
+const emit = defineEmits<{ localModel: [] }>();
 </script>
 
 <template>
@@ -62,6 +63,7 @@ async function signIn(action: "login" | "logout") {
       <p v-if="usage.plan === 'no-api' || usage.plan === 'error'" class="plan-msg">{{ usage.planMessage }}</p>
       <div v-if="usage.plan === 'no-api'" class="row">
         <button class="btn" @click="openExternal(UPGRADE_URL)">{{ t("upgrade") }} ↗</button>
+        <button class="btn primary" @click="emit('localModel')">{{ t("localSetUp") }}</button>
       </div>
     </div>
 

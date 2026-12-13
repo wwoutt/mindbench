@@ -1,8 +1,10 @@
 # Mindbench release build. Copyright (C) 2026 wwoutt. GPL-3.0-or-later.
 #
-# Push a tag like v0.2.0 (`npm version 0.2.0 && git push --follow-tags`) and this
+# Put the release text under "## 0.3.0" in CHANGELOG.md, then push a tag like v0.3.0
+# (`npm version 0.3.0 && git push --follow-tags`) and this
 # builds Mindbench for Linux, Windows and macOS, signs the update files and puts
-# them, with latest.json for the in-app updater, in a draft release. Check the
+# them, with latest.json for the in-app updater, in a draft release. The CHANGELOG
+# text becomes the release text and the "What's new" text in latest.json. Check the
 # draft and publish it: only then do installed copies see the update. The release
 # is made from the tag, so its exact source is on GitHub too.
 #
@@ -61,6 +63,15 @@ jobs:
 
       - run: npm test
 
+      - name: Release text from CHANGELOG.md
+        shell: bash
+        run: |
+          {
+            echo "RELEASE_NOTES<<MINDBENCH_NOTES_END"
+            node tools/release-notes.mjs "${GITHUB_REF_NAME}"
+            echo "MINDBENCH_NOTES_END"
+          } >> "$GITHUB_ENV"
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -69,9 +80,7 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: Mindbench ${{ github.ref_name }}
-          releaseBody: |
-            See the commits since the previous version for what changed.
-            Linux: the AppImage updates itself from inside Mindbench (Settings > Updates).
+          releaseBody: ${{ env.RELEASE_NOTES }}
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true

@@ -6,7 +6,7 @@ all compatible with the GPL v3. Their license texts ship with the packages
 
 | Library | Used for | License |
 |---|---|---|
-| [Tauri](https://tauri.app) (`tauri`, `@tauri-apps/*`, dialog, opener, updater and process plugins) | Desktop shell | MIT or Apache-2.0 |
+| [Tauri](https://tauri.app) (`tauri`, `@tauri-apps/*`, dialog, opener, updater, process and notification plugins) | Desktop shell | MIT or Apache-2.0 |
 | [@agentclientprotocol/sdk](https://github.com/agentclientprotocol/typescript-sdk) | ACP types | Apache-2.0 |
 | [Vue](https://vuejs.org) | UI | MIT |
 | [marked](https://marked.js.org) | Markdown | MIT |
@@ -14,6 +14,7 @@ all compatible with the GPL v3. Their license texts ship with the packages
 | [highlight.js](https://highlightjs.org) | Code colours | BSD-3-Clause |
 | [jsdiff](https://github.com/kpdecker/jsdiff) (`diff`) | Diffs | BSD-3-Clause |
 | [serde](https://serde.rs), serde_json | Rust data | MIT or Apache-2.0 |
+| [reqwest](https://github.com/seanmonstar/reqwest) | Talking to Ollama and LM Studio on 127.0.0.1 (already used by the updater) | MIT or Apache-2.0 |
 
 Development only (not in the app): Vite, @vitejs/plugin-vue, TypeScript, vue-tsc,
 Vitest (MIT / Apache-2.0).

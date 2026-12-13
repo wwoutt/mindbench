@@ -37,8 +37,14 @@ export interface ToolState {
   permission?: PermissionAsk;
 }
 
+/** An image or file sent with a message; `url` is set for images. */
+export interface UserAttachment {
+  name: string;
+  url?: string;
+}
+
 export type Item =
-  | { type: "user"; key: number; text: string }
+  | { type: "user"; key: number; text: string; attachments?: UserAttachment[] }
   | { type: "agent"; key: number; text: string }
   | { type: "thought"; key: number; text: string }
   | { type: "tool"; key: number; tool: ToolState }
@@ -54,6 +60,8 @@ export interface TranscriptState {
   currentModeId: string | null;
   usage: { used: number; size: number; cost?: { amount: number; currency: string } | null } | null;
   title: string | null;
+  /** The last error says the AI ran out and a backup AI is set: offer to switch. */
+  canSwitchAi?: boolean;
 }
 
 let keyCounter = 0;
@@ -95,10 +103,14 @@ function appendChunk(s: TranscriptState, type: "user" | "agent" | "thought", tex
   else s.items.push({ type, key: nextKey(), text });
 }
 
+/** The tool call with this id in the current turn. Ids are only unique within a
+ *  turn (some providers count from 0 again), so the search stops at the user's
+ *  last message. */
 export function findTool(s: TranscriptState, id: string): ToolState | undefined {
   for (let i = s.items.length - 1; i >= 0; i--) {
     const it = s.items[i];
     if (it.type === "tool" && it.tool.id === id) return it.tool;
+    if (it.type === "user") break;
   }
   return undefined;
 }
@@ -124,7 +136,7 @@ export function upsertTool(s: TranscriptState, u: Partial<ToolState> & { id: str
 export function applyUpdate(s: TranscriptState, u: SessionUpdate): void {
   switch (u.sessionUpdate) {
     case "user_message_chunk":
-      appendChunk(s, "user", textOf(u.content));
+      userChunk(s, u.content);
       break;
     case "agent_message_chunk":
       appendChunk(s, "agent", textOf(u.content));
@@ -183,9 +195,33 @@ export function applyUpdate(s: TranscriptState, u: SessionUpdate): void {
   }
 }
 
+/** A replayed part of the user's message: images and files become attachments,
+ *  links to mentioned files are left out (the `@path` is in the text already). */
+function userChunk(s: TranscriptState, block: ContentBlock) {
+  if (block.type === "text") return appendChunk(s, "user", block.text);
+  if (block.type === "resource_link") return;
+  let last = s.items[s.items.length - 1];
+  if (!last || last.type !== "user") {
+    s.items.push({ type: "user", key: nextKey(), text: "" });
+    last = s.items[s.items.length - 1];
+  }
+  const item = last as Extract<Item, { type: "user" }>;
+  const att: UserAttachment =
+    block.type === "image"
+      ? { name: "image", url: `data:${block.mimeType};base64,${block.data}` }
+      : block.type === "resource"
+        ? { name: decodeURIComponent(block.resource.uri.split("/").pop() || "file") }
+        : { name: block.type };
+  (item.attachments ??= []).push(att);
+}
+
 /** The user's own prompt, shown at once (the agent doesn't echo it back live). */
-export function addUserMessage(s: TranscriptState, text: string): void {
-  s.items.push({ type: "user", key: nextKey(), text });
+export function addUserMessage(s: TranscriptState, text: string, attachments?: UserAttachment[]): void {
+  s.items.push({ type: "user", key: nextKey(), text, ...(attachments?.length ? { attachments } : {}) });
+}
+
+export function addNotice(s: TranscriptState, severity: string, title: string, description?: string): void {
+  s.items.push({ type: "notice", key: nextKey(), severity, title, description: description ?? null });
 }
 
 export function addError(s: TranscriptState, text: string): void {
