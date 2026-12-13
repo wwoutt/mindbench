@@ -3,6 +3,13 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
+## 0.3.2
+
+- Fixed: Claude (Anthropic) showed "HTTP 400: anthropic-version: header is required"
+  in Settings. Lumo Code can't fetch Anthropic's model list; Mindbench now asks
+  Anthropic itself when it has your key, and otherwise offers the current Claude
+  models.
+
 ## 0.3.1
 
 - **Add an AI** in three steps: pick the provider, sign in to Proton or paste an API

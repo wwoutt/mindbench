@@ -26,13 +26,16 @@ function name(p: string): string {
 function state(p: string): { text: string; bad: boolean } | null {
   const l = modelLists[p];
   if (!l || l.loading) return l?.loading ? { text: t("aiChecking"), bad: false } : null;
-  if (!l.error) return { text: t("aiModelCount", { n: l.models.length }), bad: false };
+  if (!l.error) return { text: (l.note === "known-claude" ? t("aiKnownClaude") : t("aiModelCount", { n: l.models.length })), bad: false };
   const why = setupProblem(l.error);
   return { text: why === "key" ? t("aiNeedsKey") : why === "signin" ? t("aiNeedsSignIn") : why === "offline" ? t("aiOffline") : l.error, bad: true };
 }
 
+/** The provider an AI really uses: Lumo Code's own for "". */
+const real = (p: string) => p || lumoProvider.value;
+
 function canSetUp(p: string): boolean {
-  return providerInfo(p).kind !== "none";
+  return providerInfo(real(p)).kind !== "none";
 }
 
 function move(i: number, by: number) {
@@ -58,7 +61,7 @@ function move(i: number, by: number) {
           </select>
           <input v-model="settings.model" class="grow" list="models-main" :placeholder="t('modelOverride')" :aria-label="t('modelOverride')" />
           <datalist id="models-main"><option v-for="m in modelLists[settings.provider]?.models ?? []" :key="m" :value="m" /></datalist>
-          <button v-if="canSetUp(settings.provider)" class="btn" @click="dialog = { provider: settings.provider, target: 'main' }">{{ t("aiSetUp") }}</button>
+          <button v-if="canSetUp(settings.provider)" class="btn" @click="dialog = { provider: real(settings.provider), target: 'main' }">{{ t("aiSetUp") }}</button>
         </div>
         <p v-if="state(settings.provider)" class="small" :class="state(settings.provider)!.bad ? 'bad' : 'muted'">{{ state(settings.provider)!.text }}</p>
         <p v-if="NEEDS_MODEL.has(settings.provider) && !settings.model.trim()" class="bad small">{{ t("aiModelNeeded") }}</p>

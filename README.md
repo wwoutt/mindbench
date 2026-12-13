@@ -166,7 +166,9 @@ The next session starts with the main AI again.
      provider right away and only saves it when it works.
    - **Ollama, LM Studio**: start the program and load a model; no key.
 3. **Pick a model** from the list the provider itself gives (`lumo models`), with a
-   search field, or type another name. Add it as a backup or make it the main AI.
+   search field, or type another name. For Claude, Lumo Code can't fetch Anthropic's
+   list; Mindbench asks Anthropic itself when it has your key, and otherwise offers
+   the current Claude models. Add it as a backup or make it the main AI.
 
 The model fields in the list of AIs also suggest the provider's models, and show
 whether each AI works.

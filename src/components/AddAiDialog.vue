@@ -222,7 +222,8 @@ onMounted(() => {
       <!-- 3. Model -->
       <div v-else class="add-ai-body">
         <p class="ok small">
-          ✓ {{ t("aiReady", { name: name(chosen), n: models?.models.length ?? 0 }) }}
+          <template v-if="models?.note === 'known-claude'">{{ t("aiKnownClaude") }}</template>
+          <template v-else>✓ {{ t("aiReady", { name: name(chosen), n: models?.models.length ?? 0 }) }}</template>
           <template v-if="info.kind === 'key'"> · <a href="#" @click.prevent="step = 'setup'">{{ t("aiKeyChange") }}</a></template>
         </p>
         <input v-model="filter" class="pal-search" :placeholder="t('aiFilterModels')" :aria-label="t('aiFilterModels')" />

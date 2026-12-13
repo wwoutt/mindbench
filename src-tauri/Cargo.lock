@@ -2140,6 +2140,7 @@ version = "0.3.1"
 dependencies = [
  "keyring",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tauri",

@@ -129,12 +129,31 @@ function aiModels(provider, key, lumo) {
   const bin = findLumo(lumo);
   if (!bin) throw "lumo-not-found";
   const env = { ...process.env, NO_COLOR: "1" };
-  const k = key ?? devKeys.get(provider);
-  if (KEY_VARS[provider] && k) env[KEY_VARS[provider]] = k;
+  let real = provider;
+  if (!real) try { real = JSON.parse(readFileSync(path.join(lumoHome, "config.json"), "utf8")).provider ?? ""; } catch {}
+  const k = key ?? devKeys.get(real);
+  if (KEY_VARS[real] && k) env[KEY_VARS[real]] = k;
   const args = ["models", "--json", ...(provider ? ["--provider", provider] : [])];
   const r = spawnSync(bin, args, { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] });
   if (r.status !== 0) throw (r.stderr ?? "").trim().replace(/^Error: /, "");
   return [...new Set(JSON.parse(r.stdout || "[]").map((m) => m.id).filter(Boolean))].sort();
+}
+
+
+// Same as ai.rs: Lumo Code can't list Anthropic's models (no anthropic-version header).
+const KNOWN_CLAUDE = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-opus-5", "claude-sonnet-5", "claude-opus-4-8", "claude-sonnet-4-6", "claude-haiku-4-5"];
+async function fetchModels(provider, key, lumo) {
+  try {
+    return { models: aiModels(provider, key, lumo), note: null };
+  } catch (e) {
+    if (!String(e).includes("anthropic-version")) throw e;
+    const k = key ?? devKeys.get("anthropic");
+    if (!k) return { models: KNOWN_CLAUDE, note: "known-claude" };
+    const r = await fetch("https://api.anthropic.com/v1/models?limit=1000", { headers: { "x-api-key": k, "anthropic-version": "2023-06-01" } });
+    const body = await r.json().catch(() => null);
+    if (!r.ok) throw `HTTP ${r.status}: ${body?.error?.message ?? ""}`;
+    return { models: body.data.map((m) => m.id).sort(), note: null };
+  }
 }
 
 const commands = {
@@ -171,15 +190,13 @@ const commands = {
   },
   agent_stop: ({ id }) => (agents.get(id)?.child.kill(), null),
   // AIs (src-tauri/src/ai.rs). Keys live only in this process's memory here.
-  ai_models: ({ provider, lumo }) => aiModels(provider, null, lumo),
+  ai_models: ({ provider, lumo }) => fetchModels(provider, null, lumo),
   ai_has_key: ({ provider }) => devKeys.has(provider),
   ai_set_key: ({ provider, key, lumo }) => {
     if (!KEY_VARS[provider]) throw "no-key-for-provider";
     key = key.trim();
-    if (!key) return devKeys.delete(provider), [];
-    const models = aiModels(provider, key, lumo);
-    devKeys.set(provider, key);
-    return models;
+    if (!key) return devKeys.delete(provider), { models: [], note: null };
+    return fetchModels(provider, key, lumo).then((r) => (devKeys.set(provider, key), r));
   },
   lumo_login: ({ lumo }) => {
     const bin = findLumo(lumo);

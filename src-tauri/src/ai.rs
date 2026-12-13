@@ -12,7 +12,12 @@
 //   never leave this computer except to that provider, by Lumo Code.
 // - A key is checked (by listing the provider's models with it) before it's saved.
 // - Signing in to Proton is `lumo login`: Lumo Code opens the browser.
+// - Anthropic: `lumo models` (Lumo Code 0.6.6) asks Anthropic without the required
+//   `anthropic-version` header and gets HTTP 400. Mindbench then asks Anthropic
+//   itself when it has a key in the keyring, and otherwise offers the current Claude
+//   models (Lumo Code's own key stays unread).
 
+use serde::Serialize;
 use serde_json::Value;
 use std::process::Stdio;
 
@@ -47,10 +52,91 @@ pub fn provider_in(args: &[String]) -> Option<&str> {
     args.get(i + 1).map(String::as_str)
 }
 
-/// The key variable and its stored key for the provider in `args`, if there is one.
+/// `provider`, or for "" the one Lumo Code uses by itself (its config.json).
+fn effective(provider: &str) -> String {
+    if provider.is_empty() {
+        crate::usage::lumo_config().provider.unwrap_or_default()
+    } else {
+        provider.to_string()
+    }
+}
+
+/// The key variable and its stored key for the provider in `args` (or Lumo Code's
+/// own provider when `args` names none), if there is one.
 pub fn key_env(args: &[String]) -> Option<(&'static str, String)> {
-    let provider = provider_in(args)?;
-    Some((key_var(provider)?, stored_key(provider)?))
+    let provider = effective(provider_in(args).unwrap_or(""));
+    Some((key_var(&provider)?, stored_key(&provider)?))
+}
+
+/// Current Claude models, offered when Anthropic's own list can't be fetched.
+const KNOWN_CLAUDE: &[&str] = &[
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "claude-fable-5-2",
+    "claude-opus-5",
+    "claude-sonnet-5",
+    "claude-opus-4-8",
+    "claude-sonnet-4-6",
+    "claude-haiku-4-5",
+];
+
+/// A model list, and `note` when it isn't the provider's own: "known-claude".
+#[derive(Serialize)]
+pub struct Models {
+    models: Vec<String>,
+    note: Option<&'static str>,
+}
+
+/// Anthropic's model list (`GET /v1/models`) with this key.
+async fn anthropic_models(key: &str) -> Result<Vec<String>, String> {
+    // reqwest comes without a TLS crypto provider here (as for the updater): use ring.
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+    let res = reqwest::Client::new()
+        .get("https://api.anthropic.com/v1/models?limit=1000")
+        .header("x-api-key", key)
+        .header("anthropic-version", "2023-06-01")
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| format!("network: {e}"))?;
+    let status = res.status();
+    let body: Value = res.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        let msg = body.pointer("/error/message").and_then(Value::as_str).unwrap_or("");
+        return Err(format!("HTTP {}: {msg}", status.as_u16()));
+    }
+    let mut ids: Vec<String> = body["data"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|m| m["id"].as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    ids.sort();
+    Ok(ids)
+}
+
+/// The models for `provider`, with `key` (or the stored key), and Mindbench's own
+/// way round for Anthropic (see the top of this file).
+async fn fetch_models(provider: String, key: Option<String>, lumo: Option<String>) -> Result<Models, String> {
+    let (p, k) = (provider.clone(), key.clone());
+    let out = tauri::async_runtime::spawn_blocking(move || list_models(&p, k, lumo.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?;
+    match out {
+        Ok(models) => Ok(Models { models, note: None }),
+        Err(e) if e.contains("anthropic-version") => {
+            let key = match key {
+                Some(k) => Some(k),
+                None => tauri::async_runtime::spawn_blocking(|| stored_key("anthropic")).await.ok().flatten(),
+            };
+            match key {
+                Some(k) => Ok(Models { models: anthropic_models(&k).await?, note: None }),
+                None => Ok(Models { models: KNOWN_CLAUDE.iter().map(|m| m.to_string()).collect(), note: Some("known-claude") }),
+            }
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// `lumo models --json` for `provider` ("" = Lumo Code's own setting), with
@@ -61,7 +147,8 @@ fn list_models(provider: &str, key: Option<String>, lumo: Option<&str>) -> Resul
     if !provider.is_empty() {
         cmd.args(["--provider", provider]);
     }
-    if let (Some(var), Some(key)) = (key_var(provider), key.or_else(|| stored_key(provider))) {
+    let real = effective(provider);
+    if let (Some(var), Some(key)) = (key_var(&real), key.or_else(|| stored_key(&real))) {
         cmd.env(var, key);
     }
     let out = cmd.output().map_err(|e| e.to_string())?;
@@ -87,10 +174,8 @@ fn parse_models(json: &str) -> Result<Vec<String>, String> {
 
 /// The models `provider` offers ("" = Lumo Code's own provider).
 #[tauri::command]
-pub async fn ai_models(provider: String, lumo: Option<String>) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || list_models(&provider, None, lumo.as_deref()))
-        .await
-        .map_err(|e| e.to_string())?
+pub async fn ai_models(provider: String, lumo: Option<String>) -> Result<Models, String> {
+    fetch_models(provider, None, lumo).await
 }
 
 /// Whether a key for `provider` is saved in the keyring.
@@ -104,28 +189,32 @@ pub async fn ai_has_key(provider: String) -> bool {
 /// Checks `key` with the provider and saves it in the keyring; returns the models
 /// it gives access to. An empty key removes the saved one.
 #[tauri::command]
-pub async fn ai_set_key(provider: String, key: String, lumo: Option<String>) -> Result<Vec<String>, String> {
+pub async fn ai_set_key(provider: String, key: String, lumo: Option<String>) -> Result<Models, String> {
     if key_var(&provider).is_none() {
         return Err("no-key-for-provider".into());
     }
     let key = key.trim().to_string();
-    tauri::async_runtime::spawn_blocking(move || {
-        if key.is_empty() {
-            let p = provider.clone();
+    if key.is_empty() {
+        let p = provider;
+        tauri::async_runtime::spawn_blocking(move || {
             off_thread(move || match keyring::Entry::new(SERVICE, &p).map(|e| e.delete_credential()) {
                 Ok(Ok(())) | Ok(Err(keyring::Error::NoEntry)) => Ok(()),
                 Ok(Err(e)) | Err(e) => Err(e.to_string()),
-            })?;
-            return Ok(vec![]);
-        }
-        let models = list_models(&provider, Some(key.clone()), lumo.as_deref())?;
-        let p = provider.clone();
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        return Ok(Models { models: vec![], note: None });
+    }
+    let models = fetch_models(provider.clone(), Some(key.clone()), lumo).await?;
+    let p = provider.clone();
+    tauri::async_runtime::spawn_blocking(move || {
         off_thread(move || keyring::Entry::new(SERVICE, &p).and_then(|e| e.set_password(&key)))
-            .map_err(|e| format!("keyring: {e}"))?;
-        Ok(models)
     })
     .await
     .map_err(|e| e.to_string())?
+    .map_err(|e| format!("keyring: {e}"))?;
+    Ok(models)
 }
 
 /// `lumo login`: Lumo Code opens the browser to sign in to Proton and returns when done.
@@ -151,6 +240,15 @@ pub async fn lumo_login(lumo: Option<String>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Anthropic without a key answers 401: the request and TLS work.
+    /// `cargo test anthropic_reachable -- --ignored` (needs the network).
+    #[test]
+    #[ignore]
+    fn anthropic_reachable() {
+        let err = tauri::async_runtime::block_on(anthropic_models("not-a-key")).unwrap_err();
+        assert!(err.starts_with("HTTP 401"), "{err}");
+    }
 
     #[test]
     fn reads_model_lists_and_providers() {

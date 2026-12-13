@@ -39,6 +39,13 @@ export interface ModelList {
   error: string;
   /** When it was fetched (ms), 0 = never. */
   at: number;
+  /** "known-claude": not Anthropic's own list but the current Claude models (see ai.rs). */
+  note: string | null;
+}
+
+interface ModelsReply {
+  models: string[];
+  note: string | null;
 }
 
 /** Model lists per provider ("" = Lumo Code's own provider). */
@@ -48,7 +55,7 @@ const lumo = () => settings.lumoPath || null;
 
 function list(provider: string): ModelList {
   // Read back through the reactive object: `??=` would hand out the plain one.
-  if (!modelLists[provider]) modelLists[provider] = { loading: false, models: [], error: "", at: 0 };
+  if (!modelLists[provider]) modelLists[provider] = { loading: false, models: [], error: "", at: 0, note: null };
   return modelLists[provider];
 }
 
@@ -58,10 +65,13 @@ export async function loadModels(provider: string, force = false): Promise<Model
   if (l.loading || (!force && l.at && Date.now() - l.at < 600_000 && !l.error)) return l;
   l.loading = true;
   try {
-    l.models = await call<string[]>("ai_models", { provider, lumo: lumo() });
+    const r = await call<ModelsReply>("ai_models", { provider, lumo: lumo() });
+    l.models = r.models;
+    l.note = r.note;
     l.error = "";
   } catch (e) {
     l.models = [];
+    l.note = null;
     l.error = String(e);
   } finally {
     l.loading = false;
@@ -75,7 +85,9 @@ export async function saveKey(provider: string, key: string): Promise<void> {
   const l = list(provider);
   l.loading = true;
   try {
-    l.models = await call<string[]>("ai_set_key", { provider, key, lumo: lumo() });
+    const r = await call<ModelsReply>("ai_set_key", { provider, key, lumo: lumo() });
+    l.models = r.models;
+    l.note = r.note;
     l.error = "";
     l.at = Date.now();
   } finally {

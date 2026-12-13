@@ -15,7 +15,7 @@ use crate::lumo_home;
 
 #[derive(Serialize, Default)]
 pub struct LumoConfig {
-    provider: Option<String>,
+    pub(crate) provider: Option<String>,
     model: Option<String>,
 }
 
