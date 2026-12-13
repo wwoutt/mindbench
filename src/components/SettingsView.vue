@@ -1,4 +1,4 @@
-<!-- Lantaarn. Copyright (C) 2026 wwoutt. GPL-3.0-or-later. -->
+<!-- Mindbench. Copyright (C) 2026 wwoutt. GPL-3.0-or-later. -->
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { call } from "../lib/bridge";
@@ -111,7 +111,7 @@ onMounted(check);
     </div>
 
     <p class="muted small about">
-      Lantaarn {{ updates.current || "0.1.0" }} · {{ t("fork") }} · {{ t("notOfficial") }}
+      Mindbench {{ updates.current || "0.1.0" }} · {{ t("fork") }} · {{ t("notOfficial") }}
     </p>
   </section>
 </template>

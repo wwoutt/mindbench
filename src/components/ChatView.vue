@@ -1,4 +1,4 @@
-<!-- Lantaarn. Copyright (C) 2026 wwoutt. GPL-3.0-or-later. -->
+<!-- Mindbench. Copyright (C) 2026 wwoutt. GPL-3.0-or-later. -->
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import type { AgentConnection, SessionView } from "../lib/agent";

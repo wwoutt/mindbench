@@ -1,5 +1,5 @@
 {
-  "name": "lantaarn",
+  "name": "mindbench",
   "private": true,
   "version": "0.1.0",
   "description": "Desktop app for the Lumo Code coding agent, over the Agent Client Protocol",

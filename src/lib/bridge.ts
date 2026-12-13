@@ -1,4 +1,4 @@
-// Lantaarn: desktop app for the Lumo Code coding agent.
+// Mindbench: desktop app for the Lumo Code coding agent.
 // Copyright (C) 2026 wwoutt. Licensed under the GNU GPL v3 or later; see LICENSE.
 //
 // Calls into the Rust side. In the app that is Tauri's invoke/listen. When the UI

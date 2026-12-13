@@ -1,12 +1,12 @@
 [package]
-name = "lantaarn"
+name = "mindbench"
 version = "0.1.0"
 description = "Desktop app for the Lumo Code coding agent, over the Agent Client Protocol"
 license = "GPL-3.0-or-later"
 edition = "2021"
 
 [lib]
-name = "lantaarn_lib"
+name = "mindbench_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

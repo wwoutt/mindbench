@@ -1,19 +1,21 @@
-# Lantaarn
+# Mindbench
 
 **A desktop app for [Lumo Code](https://proton.me/blog/lumo-code-api), Proton's
-open-source coding agent.** Lantaarn ("lantern" in Dutch) gives Lumo Code a window:
+open-source coding agent.** Mindbench is a workbench for working with an AI agent:
 chats and coding sessions side by side, tool calls with diffs, permission prompts,
 the agent's plan, usage bars, and screens for skills, plugins and MCP servers.
 
-> **Not an official Proton product.** Lantaarn is an independent, community-made
+> Formerly called Lantaarn (version 0.1.0).
+
+> **Not an official Proton product.** Mindbench is an independent, community-made
 > app. "Lumo" and "Proton" are only used to say which program it works with.
 
-![Coding session: a proposed edit shown as a diff, waiting for permission](docs/code.jpg)
+![Coding session: a proposed edit shown as a diff, waiting for permission](docs/code.png)
 
 <table>
   <tr>
-    <td><img src="docs/chat.jpg" alt="Chat: pick a chat in Lantaarn or Lumo's own chat"></td>
-    <td><img src="docs/usage.jpg" alt="Usage limits popover with bars for today and this week"></td>
+    <td><img src="docs/chat.png" alt="Chat: pick a chat in Mindbench or Lumo's own chat"></td>
+    <td><img src="docs/usage.png" alt="Usage limits popover with bars for today and this week"></td>
   </tr>
 </table>
 
@@ -33,27 +35,27 @@ the agent's plan, usage bars, and screens for skills, plugins and MCP servers.
   Lumo's own remaining limits appear there too when Lumo sends them.
 - **Skills, plugins and MCP servers**: list, add and create them, using Lumo Code's
   own folders and commands.
-- **Updates from GitHub**: Lantaarn checks for a newer version and installs it in
+- **Updates from GitHub**: Mindbench checks for a newer version and installs it in
   one click. Every update is signed and checked before it is installed.
 - Dutch and English, dark and light.
 
 ## Install
 
 1. Install **Lumo Code** first, with Proton's installer (see the
-   [Lumo Code announcement](https://proton.me/blog/lumo-code-api)). Lantaarn finds
+   [Lumo Code announcement](https://proton.me/blog/lumo-code-api)). Mindbench finds
    `lumo` on your `PATH` or in `~/.local/bin`; otherwise set its path in Settings.
-2. Download Lantaarn from the [Releases](https://github.com/wwoutt/lantaarn/releases)
+2. Download Mindbench from the [Releases](https://github.com/wwoutt/mindbench/releases)
    page:
 
    | System | File | Updates itself |
    |---|---|---|
-   | Linux, any distribution (recommended on Fedora Atomic, Bazzite, SteamOS and other immutable systems) | `Lantaarn_x.y.z_amd64.AppImage` | yes |
-   | Debian, Ubuntu, Mint | `Lantaarn_x.y.z_amd64.deb` | yes |
-   | Fedora, openSUSE | `Lantaarn-x.y.z-1.x86_64.rpm` | yes |
-   | Windows | `Lantaarn_x.y.z_x64-setup.exe` or `.msi` | yes |
-   | macOS | `Lantaarn_x.y.z_universal.dmg` | yes |
+   | Linux, any distribution (recommended on Fedora Atomic, Bazzite, SteamOS and other immutable systems) | `Mindbench_x.y.z_amd64.AppImage` | yes |
+   | Debian, Ubuntu, Mint | `Mindbench_x.y.z_amd64.deb` | yes |
+   | Fedora, openSUSE | `Mindbench-x.y.z-1.x86_64.rpm` | yes |
+   | Windows | `Mindbench_x.y.z_x64-setup.exe` or `.msi` | yes |
+   | macOS | `Mindbench_x.y.z_universal.dmg` | yes |
 
-   For the AppImage: make it executable (`chmod +x Lantaarn_*.AppImage`) and start
+   For the AppImage: make it executable (`chmod +x Mindbench_*.AppImage`) and start
    it. [Gear Lever](https://flathub.org/apps/it.mijorus.gearlever) can add it to
    your app menu.
 
@@ -71,18 +73,18 @@ the agent's plan, usage bars, and screens for skills, plugins and MCP servers.
 
 ## Your keys and privacy
 
-- **Lantaarn stores no API keys and never reads them.** Keys stay where Lumo Code
+- **Mindbench stores no API keys and never reads them.** Keys stay where Lumo Code
   keeps them: in `~/.lumo` (set with `lumo login` / `lumo setup`) or in environment
-  variables. Of Lumo Code's settings, Lantaarn only reads `provider` and `model`
+  variables. Of Lumo Code's settings, Mindbench only reads `provider` and `model`
   from `~/.lumo/config.json`.
 - Conversations are stored by Lumo Code on your computer (`~/.lumo/sessions`). When
   you are signed in to Lumo, Lumo Code also keeps an end-to-end encrypted copy in your
   Lumo account; switch on **Local only** in Settings to stop that.
-- The Lumo chat window is Proton's own website. It gets none of Lantaarn's
+- The Lumo chat window is Proton's own website. It gets none of Mindbench's
   permissions, so the site can't reach your files or the app.
-- Apart from the Lumo chat window, Lantaarn itself connects only to GitHub, to look
+- Apart from the Lumo chat window, Mindbench itself connects only to GitHub, to look
   for updates (switch off in Settings > Updates). Lumo Code connects to the
-  provider you chose, as it does without Lantaarn.
+  provider you chose, as it does without Mindbench.
 
 ### For contributors: keeping secrets out of the repository
 
@@ -105,15 +107,15 @@ it from the repository doesn't make it secret again.
 
 ## How it works
 
-Lantaarn doesn't change or bundle Lumo Code. It starts `lumo acp` and talks to it
+Mindbench doesn't change or bundle Lumo Code. It starts `lumo acp` and talks to it
 over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), the same
 way editors such as Zed do. So everything Lumo Code can do (models, skills,
 plugins, MCP servers, hooks, the privacy guard, session sync) keeps working, and a
-new Lumo Code needs no new Lantaarn.
+new Lumo Code needs no new Mindbench.
 
 - One `lumo acp` process per project folder; it holds that folder's sessions.
   Sessions are listed with ACP `session/list` and reopened with `session/load`.
-- Chats run in a folder of Lantaarn's own (`<app data>/chats`), read-only
+- Chats run in a folder of Mindbench's own (`<app data>/chats`), read-only
   (`--mode plan`) and with the `minimal` harness, whose short prompt sets no coding
   rules.
 - Settings (provider, model, privacy guard, local only, web search, reasoning)
@@ -128,7 +130,7 @@ new Lumo Code needs no new Lantaarn.
 The usage card refreshes at start, after every reply, after signing in or out, and
 every 5 minutes.
 
-- **Account and plan**: `lumo whoami`, plus a plan check: Lantaarn opens a throwaway
+- **Account and plan**: `lumo whoami`, plus a plan check: Mindbench opens a throwaway
   Lumo session in its own cache folder (never synced, removed again). On a plan
   without the Lumo API that fails before any model is called, and the card says so.
 - **Lumo API usage according to Proton**: tokens and calls per API key over the last
@@ -146,7 +148,7 @@ every 5 minutes.
 
 ## Updates
 
-At start and every 6 hours Lantaarn reads `latest.json` of the newest GitHub
+At start and every 6 hours Mindbench reads `latest.json` of the newest GitHub
 release. When there is a newer version a card appears in the sidebar; **Update and
 restart** downloads it, checks its signature against the public key in
 `src-tauri/tauri.conf.json`, installs it and restarts. A download that isn't signed
@@ -206,7 +208,7 @@ it call a tool, so permission prompts and diffs can be seen.
 
 ## License
 
-Lantaarn is free software under the [GNU General Public License v3.0 or later](LICENSE).
+Mindbench is free software under the [GNU General Public License v3.0 or later](LICENSE).
 Third-party libraries keep their own licenses; see [THIRD_PARTY.md](THIRD_PARTY.md).
 
 Made by [wwoutt](https://github.com/wwoutt) with the help of Claude (Anthropic).

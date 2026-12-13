@@ -1,4 +1,4 @@
-// Lantaarn tests. Copyright (C) 2026 wwoutt. GPL-3.0-or-later.
+// Mindbench tests. Copyright (C) 2026 wwoutt. GPL-3.0-or-later.
 import { describe, expect, it } from "vitest";
 import { RpcError, RpcPeer } from "./rpc";
 import { applyUpdate, emptyTranscript, findTool } from "./transcript";

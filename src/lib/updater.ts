@@ -1,4 +1,4 @@
-// Lantaarn: desktop app for the Lumo Code coding agent.
+// Mindbench: desktop app for the Lumo Code coding agent.
 // Copyright (C) 2026 wwoutt. Licensed under the GNU GPL v3 or later; see LICENSE.
 //
 // Updates from GitHub Releases through Tauri's updater: it reads latest.json of
@@ -10,7 +10,7 @@ import type { Update } from "@tauri-apps/plugin-updater";
 import { inTauri } from "./bridge";
 import { settings } from "./settings";
 
-export const RELEASES_URL = "https://github.com/wwoutt/lantaarn/releases";
+export const RELEASES_URL = "https://github.com/wwoutt/mindbench/releases";
 
 export const updates = reactive({
   supported: inTauri,
@@ -53,7 +53,7 @@ export async function checkForUpdates(): Promise<void> {
   }
 }
 
-/** Downloads and installs the update, then restarts Lantaarn. Running agents are
+/** Downloads and installs the update, then restarts Mindbench. Running agents are
  * stopped by the restart; their sessions stay saved by Lumo Code. */
 export async function installUpdate(): Promise<void> {
   if (!pending || updates.installing) return;

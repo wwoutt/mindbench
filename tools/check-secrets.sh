@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lantaarn. Copyright (C) 2026 wwoutt. GPL-3.0-or-later.
+# Mindbench. Copyright (C) 2026 wwoutt. GPL-3.0-or-later.
 #
 # Stops API keys, tokens, private keys and personal details from reaching Git.
 #   tools/check-secrets.sh          checks what is staged (the pre-commit hook)

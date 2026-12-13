@@ -1,4 +1,4 @@
-// Lantaarn: desktop app for the Lumo Code coding agent.
+// Mindbench: desktop app for the Lumo Code coding agent.
 // Copyright (C) 2026 wwoutt. Licensed under the GNU GPL v3 or later; see LICENSE.
 //
 // Usage data that Lumo Code keeps on this machine: which provider it is set to, and
@@ -128,7 +128,7 @@ pub async fn usage_records(since_ms: i64) -> Result<UsageScan, String> {
     .map_err(|e| e.to_string())
 }
 
-/// A folder of Lantaarn's own where the plan check opens its throwaway session, so
+/// A folder of Mindbench's own where the plan check opens its throwaway session, so
 /// it never shows up in a real project's session list.
 #[tauri::command]
 pub fn plan_check_dir(app: AppHandle) -> Result<String, String> {
@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn scans_usage_and_limits() {
-        let dir = std::env::temp_dir().join(format!("lantaarn-usage-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mindbench-usage-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("1_abcdef12.jsonl");
         std::fs::write(

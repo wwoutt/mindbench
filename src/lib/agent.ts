@@ -1,4 +1,4 @@
-// Lantaarn: desktop app for the Lumo Code coding agent.
+// Mindbench: desktop app for the Lumo Code coding agent.
 // Copyright (C) 2026 wwoutt. Licensed under the GNU GPL v3 or later; see LICENSE.
 //
 // One `lumo acp` process per project folder. It can hold several sessions; each
@@ -109,7 +109,7 @@ export class AgentConnection {
       this.info = await this.peer.request<InitializeResponse>("initialize", {
         protocolVersion: 1,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-        clientInfo: { name: "lantaarn", title: "Lantaarn", version: "0.1.0" },
+        clientInfo: { name: "mindbench", title: "Mindbench", version: "0.1.0" },
       });
       this.status = "ready";
     } catch (e) {

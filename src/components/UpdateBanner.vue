@@ -1,4 +1,4 @@
-<!-- Lantaarn. Copyright (C) 2026 wwoutt. GPL-3.0-or-later. -->
+<!-- Mindbench. Copyright (C) 2026 wwoutt. GPL-3.0-or-later. -->
 <script setup lang="ts">
 import { t } from "../lib/i18n";
 import { installUpdate, updates } from "../lib/updater";

@@ -1,4 +1,4 @@
-# Lantaarn checks. Copyright (C) 2026 wwoutt. GPL-3.0-or-later.
+# Mindbench checks. Copyright (C) 2026 wwoutt. GPL-3.0-or-later.
 # On every push and pull request: look for leaked secrets, then type-check and test.
 name: Checks
 

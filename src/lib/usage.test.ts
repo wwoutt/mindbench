@@ -1,4 +1,4 @@
-// Lantaarn tests. Copyright (C) 2026 wwoutt. GPL-3.0-or-later.
+// Mindbench tests. Copyright (C) 2026 wwoutt. GPL-3.0-or-later.
 import { describe, expect, it, vi } from "vitest";
 
 // usage.ts pulls in the Tauri bridge and agent; the parsers don't need them.

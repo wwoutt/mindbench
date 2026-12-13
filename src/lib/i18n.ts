@@ -1,4 +1,4 @@
-// Lantaarn: desktop app for the Lumo Code coding agent.
+// Mindbench: desktop app for the Lumo Code coding agent.
 // Copyright (C) 2026 wwoutt. Licensed under the GNU GPL v3 or later; see LICENSE.
 
 import { ref } from "vue";
@@ -23,7 +23,7 @@ const nl = {
   permissionAsked: "Lumo vraagt toestemming",
   answered: "Gekozen",
   cancelled: "Geannuleerd",
-  welcomeTitle: "Lantaarn",
+  welcomeTitle: "Mindbench",
   welcomeText: "Een desktop-app voor de codeeragent Lumo Code. Kies een projectmap om te beginnen.",
   pickFolder: "Projectmap kiezen",
   lumoMissing: "Lumo Code is niet gevonden. Installeer het en stel daarna het pad in bij Instellingen.",
@@ -59,7 +59,7 @@ const nl = {
   logout: "Uitloggen",
   vet: "Instellingen controleren",
   provider: "Provider",
-  providerHint: "Voor Claude, OpenAI of OpenRouter: zet de API-sleutel met `lumo setup` of als omgevingsvariabele; Lantaarn bewaart geen sleutels.",
+  providerHint: "Voor Claude, OpenAI of OpenRouter: zet de API-sleutel met `lumo setup` of als omgevingsvariabele; Mindbench bewaart geen sleutels.",
   modelOverride: "Model (leeg = standaard van de provider)",
   privacy: "Privacybewaker: persoonsgegevens maskeren voor ze naar het model gaan",
   localOnly: "Sessies alleen op deze computer bewaren (niet in je Lumo-account)",
@@ -106,7 +106,7 @@ const nl = {
   cost: "Kosten",
   perDay: "Tokens per dag, laatste 14 dagen",
   lumoSetting: "Lumo Code-instelling",
-  usageHint: "Lantaarn haalt dit op uit Lumo Code zelf: wie er ingelogd is, Proton's telling per API-sleutel, en het tokengebruik in je sessies op deze computer. Het ververst bij het starten, na elk antwoord en elke 5 minuten.",
+  usageHint: "Mindbench haalt dit op uit Lumo Code zelf: wie er ingelogd is, Proton's telling per API-sleutel, en het tokengebruik in je sessies op deze computer. Het ververst bij het starten, na elk antwoord en elke 5 minuten.",
   noUsage: "Nog geen gebruik",
   left: "over",
   resetsAt: "Reset om {t}",
@@ -128,8 +128,8 @@ const nl = {
   lumoChat: "Lumo-chat",
   lumoChatDesc: "Lumo's eigen chat (lumo.proton.me) in een eigen venster. Werkt met elk Proton-account, ook het gratis plan. Je logt in op Proton's eigen pagina.",
   openLumoChat: "Lumo-chat openen",
-  ownChat: "Chat in Lantaarn",
-  ownChatDesc: "Gesprekken in Lantaarn zelf, via Lumo Code zonder projectmap. Alleen lezen: Lumo past geen bestanden aan. Werkt met een Lumo-plan met API, een eigen sleutel voor Claude, OpenAI of OpenRouter, of een lokaal model.",
+  ownChat: "Chat in Mindbench",
+  ownChatDesc: "Gesprekken in Mindbench zelf, via Lumo Code zonder projectmap. Alleen lezen: Lumo past geen bestanden aan. Werkt met een Lumo-plan met API, een eigen sleutel voor Claude, OpenAI of OpenRouter, of een lokaal model.",
   chatWelcome: "Waarmee wil je chatten?",
   chatPlaceholder: "Stel een vraag, of typ / voor commando's",
   updates: "Updates",
@@ -145,7 +145,7 @@ const nl = {
   updateNotes: "Wat is er nieuw",
   allReleases: "Alle versies op GitHub",
   updateDesktopOnly: "Updates werken alleen in de desktop-app.",
-  updateRestartNote: "Lantaarn herstart daarna; lopende antwoorden stoppen, je gesprekken blijven bewaard.",
+  updateRestartNote: "Mindbench herstart daarna; lopende antwoorden stoppen, je gesprekken blijven bewaard.",
   justNow: "zojuist",
   minutesAgo: "{n} min geleden",
   hoursAgo: "{n} uur geleden",
@@ -172,7 +172,7 @@ const en: typeof nl = {
   permissionAsked: "Lumo asks for permission",
   answered: "Chosen",
   cancelled: "Cancelled",
-  welcomeTitle: "Lantaarn",
+  welcomeTitle: "Mindbench",
   welcomeText: "A desktop app for the Lumo Code coding agent. Pick a project folder to start.",
   pickFolder: "Pick project folder",
   lumoMissing: "Lumo Code wasn't found. Install it, then set its path in Settings.",
@@ -208,7 +208,7 @@ const en: typeof nl = {
   logout: "Sign out",
   vet: "Check setup",
   provider: "Provider",
-  providerHint: "For Claude, OpenAI or OpenRouter: set the API key with `lumo setup` or as an environment variable; Lantaarn stores no keys.",
+  providerHint: "For Claude, OpenAI or OpenRouter: set the API key with `lumo setup` or as an environment variable; Mindbench stores no keys.",
   modelOverride: "Model (empty = the provider's default)",
   privacy: "Privacy guard: mask personal data before it goes to the model",
   localOnly: "Keep sessions on this computer only (not in your Lumo account)",
@@ -255,7 +255,7 @@ const en: typeof nl = {
   cost: "Cost",
   perDay: "Tokens per day, last 14 days",
   lumoSetting: "Lumo Code's setting",
-  usageHint: "Lantaarn gets this from Lumo Code itself: who is signed in, Proton's count per API key, and the tokens in your sessions on this computer. It refreshes at start, after every reply and every 5 minutes.",
+  usageHint: "Mindbench gets this from Lumo Code itself: who is signed in, Proton's count per API key, and the tokens in your sessions on this computer. It refreshes at start, after every reply and every 5 minutes.",
   noUsage: "No usage yet",
   left: "left",
   resetsAt: "Resets at {t}",
@@ -277,8 +277,8 @@ const en: typeof nl = {
   lumoChat: "Lumo chat",
   lumoChatDesc: "Lumo's own chat (lumo.proton.me) in a window of its own. Works with any Proton account, the free plan too. You sign in on Proton's own page.",
   openLumoChat: "Open Lumo chat",
-  ownChat: "Chat in Lantaarn",
-  ownChatDesc: "Conversations in Lantaarn itself, through Lumo Code without a project folder. Read-only: Lumo changes no files. Works with a Lumo plan that includes the API, your own key for Claude, OpenAI or OpenRouter, or a local model.",
+  ownChat: "Chat in Mindbench",
+  ownChatDesc: "Conversations in Mindbench itself, through Lumo Code without a project folder. Read-only: Lumo changes no files. Works with a Lumo plan that includes the API, your own key for Claude, OpenAI or OpenRouter, or a local model.",
   chatWelcome: "What would you like to chat with?",
   chatPlaceholder: "Ask something, or type / for commands",
   updates: "Updates",
@@ -294,7 +294,7 @@ const en: typeof nl = {
   updateNotes: "What's new",
   allReleases: "All versions on GitHub",
   updateDesktopOnly: "Updates only work in the desktop app.",
-  updateRestartNote: "Lantaarn restarts afterwards; replies in progress stop, your conversations stay saved.",
+  updateRestartNote: "Mindbench restarts afterwards; replies in progress stop, your conversations stay saved.",
   justNow: "just now",
   minutesAgo: "{n} min ago",
   hoursAgo: "{n} h ago",
@@ -306,13 +306,13 @@ const dicts = { nl, en } as const;
 export type Lang = keyof typeof dicts;
 
 export const lang = ref<Lang>(
-  (localStorage.getItem("lantaarn.lang") as Lang) ??
+  (localStorage.getItem("mindbench.lang") as Lang) ??
     (navigator.language.toLowerCase().startsWith("nl") ? "nl" : "en"),
 );
 
 export function setLang(l: Lang) {
   lang.value = l;
-  localStorage.setItem("lantaarn.lang", l);
+  localStorage.setItem("mindbench.lang", l);
 }
 
 export function t(key: Key, vars?: Record<string, string | number>): string {

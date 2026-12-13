@@ -1,4 +1,4 @@
-// Lantaarn: desktop app for the Lumo Code coding agent.
+// Mindbench: desktop app for the Lumo Code coding agent.
 // Copyright (C) 2026 wwoutt. Licensed under the GNU GPL v3 or later; see LICENSE.
 
 import { reactive, watch } from "vue";
@@ -44,10 +44,10 @@ function load<T>(key: string, fallback: T): T {
   }
 }
 
-export const settings = reactive<Settings>(load("lantaarn.settings", defaults));
+export const settings = reactive<Settings>(load("mindbench.settings", defaults));
 
 export function saveSettings() {
-  localStorage.setItem("lantaarn.settings", JSON.stringify(settings));
+  localStorage.setItem("mindbench.settings", JSON.stringify(settings));
 }
 
 /** The `lumo` options that go before `acp`, and the environment, for these settings. */
@@ -64,5 +64,5 @@ export function agentLaunch(s: Settings): { args: string[]; env: Record<string, 
   return { args, env };
 }
 
-export const projects = reactive<{ list: string[] }>(load("lantaarn.projects", { list: [] as string[] }));
-watch(projects, () => localStorage.setItem("lantaarn.projects", JSON.stringify(projects)), { deep: true });
+export const projects = reactive<{ list: string[] }>(load("mindbench.projects", { list: [] as string[] }));
+watch(projects, () => localStorage.setItem("mindbench.projects", JSON.stringify(projects)), { deep: true });

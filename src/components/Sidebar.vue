@@ -1,4 +1,4 @@
-<!-- Lantaarn. Copyright (C) 2026 wwoutt. GPL-3.0-or-later. -->
+<!-- Mindbench. Copyright (C) 2026 wwoutt. GPL-3.0-or-later. -->
 <script setup lang="ts">
 import { agents } from "../lib/agent";
 import { ago, t } from "../lib/i18n";
@@ -26,8 +26,8 @@ function folderName(p: string) {
 <template>
   <aside class="sidebar">
     <div class="brand">
-      <img src="/lantaarn.svg" alt="" width="22" height="22" />
-      <span>Lantaarn</span>
+      <img src="/mindbench.svg" alt="" width="22" height="22" />
+      <span>Mindbench</span>
     </div>
 
     <div class="seg" role="tablist">

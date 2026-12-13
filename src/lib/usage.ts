@@ -1,4 +1,4 @@
-// Lantaarn: desktop app for the Lumo Code coding agent.
+// Mindbench: desktop app for the Lumo Code coding agent.
 // Copyright (C) 2026 wwoutt. Licensed under the GNU GPL v3 or later; see LICENSE.
 //
 // Usage and limits, gathered from what Lumo Code itself offers:
@@ -170,7 +170,7 @@ interface CliOutput {
 const lumo = (args: string[]) =>
   call<CliOutput>("lumo_cli", { args, cwd: null, lumo: settings.lumoPath || null });
 
-/** Opens and closes a throwaway Lumo session in Lantaarn's own folder: on a plan
+/** Opens and closes a throwaway Lumo session in Mindbench's own folder: on a plan
  * without the Lumo API this fails before any model is called. */
 async function checkPlan() {
   usage.plan = "checking";

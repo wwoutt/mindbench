@@ -1,4 +1,4 @@
-<!-- Lantaarn. Copyright (C) 2026 wwoutt. GPL-3.0-or-later. -->
+<!-- Mindbench. Copyright (C) 2026 wwoutt. GPL-3.0-or-later. -->
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import type { AvailableCommand, SessionConfigOption } from "@agentclientprotocol/sdk";

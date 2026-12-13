@@ -1,4 +1,4 @@
-// Lantaarn development bridge. Copyright (C) 2026 wwoutt. GPL-3.0-or-later.
+// Mindbench development bridge. Copyright (C) 2026 wwoutt. GPL-3.0-or-later.
 //
 // Offers the Rust side's commands over HTTP on 127.0.0.1:1421, so the UI can run in
 // an ordinary browser during development (`npm run dev:browser`). Mirrors
@@ -148,7 +148,7 @@ const commands = {
     return out;
   },
   plan_check_dir: () => {
-    const dir = path.join(home, ".cache", "lantaarn-dev", "plan-check");
+    const dir = path.join(home, ".cache", "mindbench-dev", "plan-check");
     mkdirSync(dir, { recursive: true });
     return dir;
   },
@@ -167,7 +167,7 @@ const commands = {
     return removed;
   },
   chat_dir: () => {
-    const dir = path.join(home, ".local", "share", "lantaarn-dev", "chats");
+    const dir = path.join(home, ".local", "share", "mindbench-dev", "chats");
     mkdirSync(dir, { recursive: true });
     return dir;
   },

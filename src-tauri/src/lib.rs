@@ -1,4 +1,4 @@
-// Lantaarn: desktop app for the Lumo Code coding agent.
+// Mindbench: desktop app for the Lumo Code coding agent.
 // Copyright (C) 2026 wwoutt. Licensed under the GNU GPL v3 or later; see LICENSE.
 //
 // The Rust side only runs `lumo`: it starts `lumo acp` processes and passes their
@@ -320,7 +320,7 @@ fn chat_dir(app: AppHandle) -> Result<String, String> {
 }
 
 /// Opens Lumo's own chat (lumo.proton.me) in a window of its own. That window gets
-/// no capabilities (see capabilities/default.json), so the site can't call Lantaarn.
+/// no capabilities (see capabilities/default.json), so the site can't call Mindbench.
 #[tauri::command]
 async fn open_lumo_chat(app: AppHandle) -> Result<(), String> {
     if let Some(w) = app.get_webview_window("lumo-chat") {
@@ -371,7 +371,7 @@ pub fn run() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("error while running Lantaarn");
+        .expect("error while running Mindbench");
 }
 
 #[cfg(test)]

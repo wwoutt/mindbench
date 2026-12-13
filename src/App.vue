@@ -1,4 +1,4 @@
-<!-- Lantaarn: desktop app for the Lumo Code coding agent.
+<!-- Mindbench: desktop app for the Lumo Code coding agent.
      Copyright (C) 2026 wwoutt. Licensed under the GNU GPL v3 or later; see LICENSE. -->
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef } from "vue";
@@ -20,9 +20,9 @@ import type { SkillInfo } from "./components/Composer.vue";
 type View = "welcome" | "chat" | "extensions" | "settings" | "usage";
 const view = ref<View>("welcome");
 const activeProject = ref<string | null>(projects.list[0] ?? null);
-const area = ref<"chat" | "code">(localStorage.getItem("lantaarn.area") === "chat" ? "chat" : "code");
+const area = ref<"chat" | "code">(localStorage.getItem("mindbench.area") === "chat" ? "chat" : "code");
 const chatCwd = ref<string | null>(null);
-/** The folder the open screen belongs to: Lantaarn's chat folder or a project. */
+/** The folder the open screen belongs to: Mindbench's chat folder or a project. */
 const currentCwd = computed(() => (area.value === "chat" ? chatCwd.value : activeProject.value));
 const session = shallowRef<SessionView | null>(null);
 const skills = ref<SkillInfo[]>([]);
@@ -52,7 +52,7 @@ async function selectProject(cwd: string) {
 
 async function setArea(a: "chat" | "code") {
   area.value = a;
-  localStorage.setItem("lantaarn.area", a);
+  localStorage.setItem("mindbench.area", a);
   session.value = null;
   view.value = "welcome";
   if (a === "chat" && chatCwd.value) await withAgent(chatCwd.value, (x) => x.listSessions());
@@ -140,7 +140,7 @@ onMounted(async () => {
       <UsageView v-else-if="view === 'usage'" />
       <ExtensionsView v-else-if="view === 'extensions'" :project="activeProject" :skills="skills" @skills-changed="loadSkills" />
       <section v-else-if="area === 'chat'" class="welcome">
-        <img src="/lantaarn.svg" alt="" width="72" height="72" />
+        <img src="/mindbench.svg" alt="" width="72" height="72" />
         <h1>{{ t("chatWelcome") }}</h1>
         <div class="choice-row">
           <div class="card choice">
@@ -158,7 +158,7 @@ onMounted(async () => {
         <p v-if="!lumoFound" class="bad">{{ t("lumoMissing") }}</p>
       </section>
       <section v-else class="welcome">
-        <img src="/lantaarn.svg" alt="" width="72" height="72" />
+        <img src="/mindbench.svg" alt="" width="72" height="72" />
         <h1>{{ t("welcomeTitle") }}</h1>
         <p>{{ t("welcomeText") }}</p>
         <p v-if="!lumoFound" class="bad">{{ t("lumoMissing") }}</p>
