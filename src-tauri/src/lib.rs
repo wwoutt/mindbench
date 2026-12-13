@@ -1,0 +1,392 @@
+// Lantaarn: desktop app for the Lumo Code coding agent.
+// Copyright (C) 2026 wwoutt. Licensed under the GNU GPL v3 or later; see LICENSE.
+//
+// The Rust side only runs `lumo`: it starts `lumo acp` processes and passes their
+// newline-delimited JSON-RPC lines to and from the web view, runs one-off `lumo`
+// commands (plugin, mcp, whoami, ...) and lists skill folders. The protocol itself
+// is handled in TypeScript (src/lib/rpc.ts).
+
+use serde::Serialize;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+mod usage;
+
+struct AgentProc {
+    child: Child,
+    stdin: ChildStdin,
+    /// Tells a restarted agent apart from the one it replaced under the same id.
+    generation: u64,
+}
+
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[derive(Default)]
+struct Agents(Mutex<HashMap<String, AgentProc>>);
+
+#[derive(Clone, Serialize)]
+struct LinePayload {
+    id: String,
+    line: String,
+}
+
+#[derive(Clone, Serialize)]
+struct ExitPayload {
+    id: String,
+    code: Option<i32>,
+    generation: u64,
+}
+
+#[derive(Serialize)]
+struct CliOutput {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+#[derive(Serialize)]
+struct Skill {
+    name: String,
+    description: String,
+    path: String,
+    scope: String,
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
+fn lumo_home() -> Option<PathBuf> {
+    std::env::var_os("LUMO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home_dir().map(|h| h.join(".lumo")))
+}
+
+/// Finds the `lumo` program: `override_path` if given, then $LUMO_BIN, then PATH,
+/// then the folder `install.sh` puts it in. A desktop launcher's PATH often lacks
+/// ~/.local/bin, hence the fallback.
+fn find_lumo(override_path: Option<&str>) -> Option<PathBuf> {
+    if let Some(p) = override_path.filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    if let Some(p) = std::env::var_os("LUMO_BIN") {
+        return Some(PathBuf::from(p));
+    }
+    let exe = if cfg!(windows) { "lumo.exe" } else { "lumo" };
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(exe);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let home = home_dir()?;
+    [home.join(".local/bin").join(exe), home.join(".cargo/bin").join(exe)]
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
+fn lumo_command(lumo: Option<&str>) -> Result<Command, String> {
+    let path = find_lumo(lumo).ok_or_else(|| "lumo-not-found".to_string())?;
+    let mut cmd = Command::new(path);
+    cmd.env("NO_COLOR", "1");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    Ok(cmd)
+}
+
+#[tauri::command]
+fn lumo_path(lumo: Option<String>) -> Option<String> {
+    find_lumo(lumo.as_deref()).map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Starts `lumo [args] acp` in `cwd` under the name `id`. Its stdout lines arrive as
+/// `agent://line` events, stderr lines as `agent://stderr`, and its end as `agent://exit`.
+#[tauri::command]
+fn agent_start(
+    app: AppHandle,
+    agents: State<'_, Agents>,
+    id: String,
+    cwd: String,
+    args: Vec<String>,
+    env: HashMap<String, String>,
+    lumo: Option<String>,
+) -> Result<u64, String> {
+    let mut map = agents.0.lock().map_err(|e| e.to_string())?;
+    if let Some(mut old) = map.remove(&id) {
+        let _ = old.child.kill();
+        let _ = old.child.wait();
+    }
+    let mut cmd = lumo_command(lumo.as_deref())?;
+    cmd.args(&args)
+        .arg("acp")
+        .current_dir(&cwd)
+        .envs(&env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let stdin = child.stdin.take().ok_or("no stdin")?;
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    let stderr = child.stderr.take().ok_or("no stderr")?;
+
+    let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let (app_out, id_out) = (app.clone(), id.clone());
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            let _ = app_out.emit("agent://line", LinePayload { id: id_out.clone(), line });
+        }
+        // stdout closed: the process is ending. Reap it and report its exit code.
+        let code = app_out
+            .state::<Agents>()
+            .0
+            .lock()
+            .ok()
+            .and_then(|mut m| match m.get(&id_out) {
+                Some(p) if p.generation == generation => m.remove(&id_out),
+                _ => None,
+            })
+            .and_then(|mut p| p.child.wait().ok())
+            .and_then(|s| s.code());
+        let _ = app_out.emit("agent://exit", ExitPayload { id: id_out, code, generation });
+    });
+    let (app_err, id_err) = (app.clone(), id.clone());
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines() {
+            let Ok(line) = line else { break };
+            let _ = app_err.emit("agent://stderr", LinePayload { id: id_err.clone(), line });
+        }
+    });
+    map.insert(id, AgentProc { child, stdin, generation });
+    Ok(generation)
+}
+
+#[tauri::command]
+fn agent_send(agents: State<'_, Agents>, id: String, line: String) -> Result<(), String> {
+    let mut map = agents.0.lock().map_err(|e| e.to_string())?;
+    let proc_ = map.get_mut(&id).ok_or("agent-not-running")?;
+    proc_
+        .stdin
+        .write_all(line.as_bytes())
+        .and_then(|_| proc_.stdin.write_all(b"\n"))
+        .and_then(|_| proc_.stdin.flush())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn agent_stop(agents: State<'_, Agents>, id: String) -> Result<(), String> {
+    let mut map = agents.0.lock().map_err(|e| e.to_string())?;
+    if let Some(p) = map.get_mut(&id) {
+        let _ = p.child.kill();
+    }
+    Ok(())
+}
+
+/// Runs a one-off `lumo` command (e.g. `plugin list`) and returns its output.
+#[tauri::command]
+async fn lumo_cli(
+    args: Vec<String>,
+    cwd: Option<String>,
+    lumo: Option<String>,
+) -> Result<CliOutput, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = lumo_command(lumo.as_deref())?;
+        cmd.args(&args).stdin(Stdio::null());
+        if let Some(dir) = cwd.filter(|d| !d.is_empty()) {
+            cmd.current_dir(dir);
+        }
+        let out = cmd.output().map_err(|e| e.to_string())?;
+        Ok(CliOutput {
+            code: out.status.code(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Reads `name` and `description` from a SKILL.md front matter block.
+fn parse_front_matter(text: &str) -> (Option<String>, Option<String>) {
+    let mut lines = text.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return (None, None);
+    }
+    let (mut name, mut desc) = (None, None);
+    for line in lines {
+        if line.trim() == "---" {
+            break;
+        }
+        if let Some((key, value)) = line.split_once(':') {
+            let value = value.trim().trim_matches('"').trim_matches('\'').to_string();
+            match key.trim() {
+                "name" => name = Some(value),
+                "description" => desc = Some(value),
+                _ => {}
+            }
+        }
+    }
+    (name, desc)
+}
+
+fn skills_in(dir: &Path, scope: &str, out: &mut Vec<Skill>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let file = entry.path().join("SKILL.md");
+        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        let (name, description) = parse_front_matter(&text);
+        out.push(Skill {
+            name: name.unwrap_or_else(|| entry.file_name().to_string_lossy().into_owned()),
+            description: description.unwrap_or_default(),
+            path: file.to_string_lossy().into_owned(),
+            scope: scope.to_string(),
+        });
+    }
+}
+
+/// Lists skills in the folders Lumo Code reads: its own home (~/.lumo/skills) and,
+/// for a project, its .lumo/skills, .agents/skills and .claude/skills.
+#[tauri::command]
+fn list_skills(cwd: Option<String>) -> Vec<Skill> {
+    let mut out = Vec::new();
+    if let Some(home) = lumo_home() {
+        skills_in(&home.join("skills"), "global", &mut out);
+    }
+    if let Some(dir) = cwd.filter(|d| !d.is_empty()) {
+        let root = PathBuf::from(dir);
+        for sub in [".lumo/skills", ".agents/skills", ".claude/skills"] {
+            skills_in(&root.join(sub), "project", &mut out);
+        }
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
+/// Makes a new skill folder with a SKILL.md and returns the file's path.
+#[tauri::command]
+fn create_skill(
+    name: String,
+    description: String,
+    cwd: Option<String>,
+) -> Result<String, String> {
+    let slug: String = name
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    if slug.is_empty() {
+        return Err("empty-name".into());
+    }
+    let base = match cwd.filter(|d| !d.is_empty()) {
+        Some(dir) => PathBuf::from(dir).join(".lumo/skills"),
+        None => lumo_home().ok_or("no-home")?.join("skills"),
+    };
+    let dir = base.join(&slug);
+    if dir.exists() {
+        return Err("exists".into());
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join("SKILL.md");
+    let body = format!(
+        "---\nname: {slug}\ndescription: {}\n---\n\n# {}\n\nDescribe here what the agent should do when this skill is used.\n",
+        description.replace('\n', " "),
+        name.trim()
+    );
+    std::fs::write(&file, body).map_err(|e| e.to_string())?;
+    Ok(file.to_string_lossy().into_owned())
+}
+
+/// The folder the chats without a project run in (Lumo Code needs a working folder).
+#[tauri::command]
+fn chat_dir(app: AppHandle) -> Result<String, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("chats");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+/// Opens Lumo's own chat (lumo.proton.me) in a window of its own. That window gets
+/// no capabilities (see capabilities/default.json), so the site can't call Lantaarn.
+#[tauri::command]
+async fn open_lumo_chat(app: AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("lumo-chat") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        return w.set_focus().map_err(|e| e.to_string());
+    }
+    let url = "https://lumo.proton.me/".parse::<tauri::Url>().map_err(|e| e.to_string())?;
+    tauri::WebviewWindowBuilder::new(&app, "lumo-chat", tauri::WebviewUrl::External(url))
+        .title("Lumo")
+        .inner_size(1100.0, 820.0)
+        .build()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(Agents::default())
+        .invoke_handler(tauri::generate_handler![
+            lumo_path,
+            agent_start,
+            agent_send,
+            agent_stop,
+            lumo_cli,
+            list_skills,
+            create_skill,
+            chat_dir,
+            open_lumo_chat,
+            usage::lumo_config,
+            usage::usage_records,
+            usage::plan_check_dir,
+            usage::remove_check_session
+        ])
+        .on_window_event(|window, event| {
+            // Don't leave `lumo acp` processes behind when the window closes.
+            if let (tauri::WindowEvent::Destroyed, "main") = (event, window.label()) {
+                if let Ok(mut map) = window.state::<Agents>().0.lock() {
+                    for (_, mut p) in map.drain() {
+                        let _ = p.child.kill();
+                    }
+                }
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running Lantaarn");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_front_matter;
+
+    #[test]
+    fn reads_front_matter() {
+        let (n, d) = parse_front_matter("---\nname: review\ndescription: \"Check a diff\"\n---\nbody");
+        assert_eq!(n.as_deref(), Some("review"));
+        assert_eq!(d.as_deref(), Some("Check a diff"));
+    }
+
+    #[test]
+    fn no_front_matter() {
+        assert_eq!(parse_front_matter("# Title"), (None, None));
+    }
+}

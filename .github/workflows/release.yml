@@ -1,0 +1,78 @@
+# Lantaarn release build. Copyright (C) 2026 wwoutt. GPL-3.0-or-later.
+#
+# Push a tag like v0.2.0 (`npm version 0.2.0 && git push --follow-tags`) and this
+# builds Lantaarn for Linux, Windows and macOS, signs the update files and puts
+# them, with latest.json for the in-app updater, in a draft release. Check the
+# draft and publish it: only then do installed copies see the update. The release
+# is made from the tag, so its exact source is on GitHub too.
+#
+# Needs two repository secrets: TAURI_SIGNING_PRIVATE_KEY (contents of the private
+# key file) and TAURI_SIGNING_PRIVATE_KEY_PASSWORD (empty if it has none).
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-22.04
+            args: ""
+          - platform: windows-latest
+            args: ""
+          - platform: macos-latest
+            args: "--target universal-apple-darwin"
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: No secrets in the repository
+        run: tools/check-secrets.sh --all
+
+      - name: Linux build dependencies
+        if: startsWith(matrix.platform, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ startsWith(matrix.platform, 'macos') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      - run: npm test
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: Lantaarn ${{ github.ref_name }}
+          releaseBody: |
+            See the commits since the previous version for what changed.
+            Linux: the AppImage updates itself from inside Lantaarn (Settings > Updates).
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: true
+          args: ${{ matrix.args }}
