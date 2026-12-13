@@ -122,6 +122,21 @@ async function getJson(url) {
   }
 }
 
+
+const KEY_VARS = { anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY", openrouter: "OPENROUTER_API_KEY" };
+const devKeys = new Map();
+function aiModels(provider, key, lumo) {
+  const bin = findLumo(lumo);
+  if (!bin) throw "lumo-not-found";
+  const env = { ...process.env, NO_COLOR: "1" };
+  const k = key ?? devKeys.get(provider);
+  if (KEY_VARS[provider] && k) env[KEY_VARS[provider]] = k;
+  const args = ["models", "--json", ...(provider ? ["--provider", provider] : [])];
+  const r = spawnSync(bin, args, { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] });
+  if (r.status !== 0) throw (r.stderr ?? "").trim().replace(/^Error: /, "");
+  return [...new Set(JSON.parse(r.stdout || "[]").map((m) => m.id).filter(Boolean))].sort();
+}
+
 const commands = {
   lumo_path: ({ lumo }) => findLumo(lumo),
   agent_start: ({ id, cwd, args, env, lumo }) => {
@@ -130,7 +145,9 @@ const commands = {
     if (!bin) throw "lumo-not-found";
     if (!existsSync(cwd)) throw `folder not found: ${cwd}`;
     const gen = generation++;
-    const child = spawn(bin, [...args, "acp"], { cwd, env: { ...process.env, ...env, NO_COLOR: "1" } });
+    const p = args[args.indexOf("--provider") + 1];
+    const keyEnv = args.includes("--provider") && KEY_VARS[p] && devKeys.has(p) ? { [KEY_VARS[p]]: devKeys.get(p) } : {};
+    const child = spawn(bin, [...args, "acp"], { cwd, env: { ...process.env, ...keyEnv, ...env, NO_COLOR: "1" } });
     agents.set(id, { child, gen });
     readline.createInterface({ input: child.stdout }).on("line", (line) => emit("agent://line", { id, line }));
     readline.createInterface({ input: child.stderr }).on("line", (line) => emit("agent://stderr", { id, line }));
@@ -153,6 +170,24 @@ const commands = {
     return null;
   },
   agent_stop: ({ id }) => (agents.get(id)?.child.kill(), null),
+  // AIs (src-tauri/src/ai.rs). Keys live only in this process's memory here.
+  ai_models: ({ provider, lumo }) => aiModels(provider, null, lumo),
+  ai_has_key: ({ provider }) => devKeys.has(provider),
+  ai_set_key: ({ provider, key, lumo }) => {
+    if (!KEY_VARS[provider]) throw "no-key-for-provider";
+    key = key.trim();
+    if (!key) return devKeys.delete(provider), [];
+    const models = aiModels(provider, key, lumo);
+    devKeys.set(provider, key);
+    return models;
+  },
+  lumo_login: ({ lumo }) => {
+    const bin = findLumo(lumo);
+    if (!bin) throw "lumo-not-found";
+    const r = spawnSync(bin, ["login"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    if (r.status !== 0) throw (r.stderr ?? "").trim().replace(/^Error: /, "");
+    return null;
+  },
   lumo_cli: ({ args, cwd, lumo }) => {
     const bin = findLumo(lumo);
     if (!bin) throw "lumo-not-found";

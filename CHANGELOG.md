@@ -3,6 +3,17 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
+## 0.3.1
+
+- **Add an AI** in three steps: pick the provider, sign in to Proton or paste an API
+  key (checked with the provider right away), then pick a model from the list that
+  provider really offers. The model fields in Settings suggest those models too and
+  show whether each AI works.
+- API keys entered in Mindbench are kept in the system keyring (GNOME Keyring or
+  KWallet, the macOS Keychain, the Windows Credential Manager) and only given to
+  Lumo Code. Keys from `lumo setup` keep working.
+- Fixed: a text with the same placeholder twice showed it the second time.
+
 ## 0.3.0
 
 - **Backup AIs** (Settings > AIs and backups): sign in to several AIs and put them

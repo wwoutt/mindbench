@@ -1,0 +1,108 @@
+// Mindbench: desktop app for the Lumo Code coding agent.
+// Copyright (C) 2026 wwoutt. Licensed under the GNU GPL v3 or later; see LICENSE.
+//
+// The models each AI provider offers, and setting a provider up: a Proton sign-in
+// for Lumo, an API key for Claude, OpenAI and OpenRouter (checked, then kept in the
+// system keyring by src-tauri/src/ai.rs), nothing for local models.
+
+import { reactive } from "vue";
+import { call, openExternal } from "./bridge";
+import { settings } from "./settings";
+
+export type SetupKind = "proton" | "key" | "local" | "none";
+
+export interface ProviderInfo {
+  id: string;
+  kind: SetupKind;
+  /** Where to make an API key. */
+  keyPage?: string;
+}
+
+/** The providers offered when adding an AI, in this order. */
+export const PROVIDER_INFO: ProviderInfo[] = [
+  { id: "lumo", kind: "proton" },
+  { id: "anthropic", kind: "key", keyPage: "https://console.anthropic.com/settings/keys" },
+  { id: "openai", kind: "key", keyPage: "https://platform.openai.com/api-keys" },
+  { id: "openrouter", kind: "key", keyPage: "https://openrouter.ai/keys" },
+  { id: "ollama", kind: "local" },
+  { id: "lmstudio", kind: "local" },
+];
+
+export function providerInfo(id: string): ProviderInfo {
+  return PROVIDER_INFO.find((p) => p.id === id) ?? { id, kind: "none" };
+}
+
+export interface ModelList {
+  loading: boolean;
+  models: string[];
+  /** Why the list couldn't be fetched, as Lumo Code says it. */
+  error: string;
+  /** When it was fetched (ms), 0 = never. */
+  at: number;
+}
+
+/** Model lists per provider ("" = Lumo Code's own provider). */
+export const modelLists = reactive<Record<string, ModelList>>({});
+
+const lumo = () => settings.lumoPath || null;
+
+function list(provider: string): ModelList {
+  // Read back through the reactive object: `??=` would hand out the plain one.
+  if (!modelLists[provider]) modelLists[provider] = { loading: false, models: [], error: "", at: 0 };
+  return modelLists[provider];
+}
+
+/** Fetches the models `provider` offers, unless fetched in the last 10 minutes. */
+export async function loadModels(provider: string, force = false): Promise<ModelList> {
+  const l = list(provider);
+  if (l.loading || (!force && l.at && Date.now() - l.at < 600_000 && !l.error)) return l;
+  l.loading = true;
+  try {
+    l.models = await call<string[]>("ai_models", { provider, lumo: lumo() });
+    l.error = "";
+  } catch (e) {
+    l.models = [];
+    l.error = String(e);
+  } finally {
+    l.loading = false;
+    l.at = Date.now();
+  }
+  return l;
+}
+
+/** Checks `key` with the provider and saves it in the keyring. Throws Lumo Code's error. */
+export async function saveKey(provider: string, key: string): Promise<void> {
+  const l = list(provider);
+  l.loading = true;
+  try {
+    l.models = await call<string[]>("ai_set_key", { provider, key, lumo: lumo() });
+    l.error = "";
+    l.at = Date.now();
+  } finally {
+    l.loading = false;
+  }
+}
+
+export async function forgetKey(provider: string): Promise<void> {
+  await call("ai_set_key", { provider, key: "", lumo: lumo() });
+  await loadModels(provider, true);
+}
+
+export const hasKey = (provider: string) => call<boolean>("ai_has_key", { provider }).catch(() => false);
+
+/** `lumo login`: Lumo Code opens the browser; resolves once signed in. */
+export async function signInProton(): Promise<void> {
+  await call("lumo_login", { lumo: lumo() });
+  await loadModels("lumo", true);
+}
+
+export const openKeyPage = (p: ProviderInfo) => p.keyPage && openExternal(p.keyPage);
+
+/** What the error means for setting up: no key / bad key, not signed in, not running. */
+export function setupProblem(error: string): "key" | "signin" | "offline" | "other" | null {
+  if (!error) return null;
+  if (/_API_KEY|api key|401|403|unauthori[sz]ed|invalid.*key|incorrect.*key/i.test(error)) return "key";
+  if (/sign in|signed in|not logged in|lumo login|needs a plan/i.test(error)) return "signin";
+  if (/connect|network|localhost|127\.0\.0\.1|refused|error sending request/i.test(error)) return "offline";
+  return "other";
+}

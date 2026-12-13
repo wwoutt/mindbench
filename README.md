@@ -153,10 +153,36 @@ The chat header shows which AI is working; pick another there to switch by hand.
 Switch off **Switch by itself** to get a "Continue with the next AI" button instead.
 The next session starts with the main AI again.
 
-Keys are set as before, with `lumo setup` or as environment variables (for example
-`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`); Mindbench doesn't store
-them. A local model needs no key and makes a free last backup: use **As backup** in
-the local model list.
+### Adding an AI
+
+**+ Add an AI** (or **Set up…** next to an AI) opens a window in three steps:
+
+1. **Pick the provider**: Lumo, Claude, OpenAI, OpenRouter, Ollama or LM Studio.
+2. **Set it up.** Mindbench first checks whether the provider already works (a key
+   from `lumo setup` or an environment variable counts). If not:
+   - **Lumo**: sign in with Proton; Lumo Code opens your browser (`lumo login`). If
+     you're signed in but your plan has no Lumo API, Mindbench says so.
+   - **Claude, OpenAI, OpenRouter**: paste an API key. Mindbench checks it with the
+     provider right away and only saves it when it works.
+   - **Ollama, LM Studio**: start the program and load a model; no key.
+3. **Pick a model** from the list the provider itself gives (`lumo models`), with a
+   search field, or type another name. Add it as a backup or make it the main AI.
+
+The model fields in the list of AIs also suggest the provider's models, and show
+whether each AI works.
+
+### Keys
+
+A key you enter in Mindbench is kept in your **system keyring** (GNOME Keyring or
+KWallet on Linux, the Keychain on macOS, the Credential Manager on Windows), never
+in a file, a setting or the repository. Mindbench hands it to Lumo Code as the
+environment variable Lumo Code reads (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
+`OPENROUTER_API_KEY`) when it starts Lumo Code with that provider; it goes nowhere
+else. **Remove the saved key** in the same window deletes it again.
+
+Keys set the usual way, with `lumo setup` or as environment variables, keep working.
+A local model needs no key and makes a free last backup: use **As backup** in the
+local model list.
 
 ## Keyboard shortcuts
 
@@ -192,9 +218,10 @@ that handles tool calls (the suggestions do).
 
 ## Your keys and privacy
 
-- **Mindbench stores no API keys and never reads them.** Keys stay where Lumo Code
+- **Mindbench never reads Lumo Code's keys or sign-in.** Those stay where Lumo Code
   keeps them: in `~/.lumo` (set with `lumo login` / `lumo setup`) or in environment
-  variables. Of Lumo Code's settings, Mindbench only reads `provider` and `model`
+  variables. An API key you enter in Mindbench itself goes into your system keyring,
+  never into a file, and only to Lumo Code (see [Keys](#keys)). Of Lumo Code's settings, Mindbench only reads `provider` and `model`
   from `~/.lumo/config.json`. For Claude skills it reads only the `SKILL.md` files in
   `~/.claude`, never Claude's sign-in or settings.
 - Conversations are stored by Lumo Code on your computer (`~/.lumo/sessions`). When
@@ -332,6 +359,9 @@ it call a tool, so permission prompts and diffs can be seen.
 | `src/lib/local.ts` | Local models: find, download, use |
 | `src/lib/attachments.ts` | Images, files and `@` mentions in a message |
 | `src/lib/fallback.ts` | Backup AIs: when an AI has run out |
+| `src/lib/ai.ts` | Model lists per provider, keys, Proton sign-in |
+| `src/components/AddAiDialog.vue` | The "Add an AI" window |
+| `src-tauri/src/ai.rs` | `lumo models`, keys in the system keyring, `lumo login` |
 | `src/components/AiChain.vue` | The list of AIs in Settings |
 | `src/lib/changes.ts` | Files changed in a session, for the changes panel |
 | `src/lib/exportMd.ts` | A conversation as Markdown |

@@ -2,21 +2,37 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { call } from "../lib/bridge";
+import { loadModels, modelLists, providerInfo, setupProblem } from "../lib/ai";
 import { NEEDS_MODEL, PROVIDER_NAMES } from "../lib/fallback";
 import { t } from "../lib/i18n";
 import { PROVIDERS, settings } from "../lib/settings";
+import AddAiDialog from "./AddAiDialog.vue";
 
 const lumoProvider = ref("");
+/** The open "add or change an AI" dialog. */
+const dialog = ref<{ provider?: string; target: "main" | "backup" | number } | null>(null);
+
 onMounted(async () => {
   lumoProvider.value = (await call<{ provider: string | null }>("lumo_config").catch(() => ({ provider: null }))).provider ?? "";
+  // The model lists of every AI in the chain, for the model fields.
+  for (const p of new Set([settings.provider, ...settings.backups.map((b) => b.provider)])) void loadModels(p);
 });
 
 function name(p: string): string {
   return p ? (PROVIDER_NAMES[p] ?? p) : t("lumoSetting") + (lumoProvider.value ? ` (${lumoProvider.value})` : "");
 }
 
-function add() {
-  settings.backups.push({ provider: settings.provider === "ollama" ? "anthropic" : "ollama", model: "" });
+/** A short state of the provider: how many models, or what's missing. */
+function state(p: string): { text: string; bad: boolean } | null {
+  const l = modelLists[p];
+  if (!l || l.loading) return l?.loading ? { text: t("aiChecking"), bad: false } : null;
+  if (!l.error) return { text: t("aiModelCount", { n: l.models.length }), bad: false };
+  const why = setupProblem(l.error);
+  return { text: why === "key" ? t("aiNeedsKey") : why === "signin" ? t("aiNeedsSignIn") : why === "offline" ? t("aiOffline") : l.error, bad: true };
+}
+
+function canSetUp(p: string): boolean {
+  return providerInfo(p).kind !== "none";
 }
 
 function move(i: number, by: number) {
@@ -37,11 +53,14 @@ function move(i: number, by: number) {
       <div class="ai-fields">
         <span class="ai-role">{{ t("aiMain") }}</span>
         <div class="row">
-          <select v-model="settings.provider" :aria-label="t('provider')">
+          <select v-model="settings.provider" :aria-label="t('provider')" @change="loadModels(settings.provider)">
             <option v-for="p in PROVIDERS" :key="p" :value="p">{{ name(p) }}</option>
           </select>
-          <input v-model="settings.model" class="grow" :placeholder="t('modelOverride')" :aria-label="t('modelOverride')" />
+          <input v-model="settings.model" class="grow" list="models-main" :placeholder="t('modelOverride')" :aria-label="t('modelOverride')" />
+          <datalist id="models-main"><option v-for="m in modelLists[settings.provider]?.models ?? []" :key="m" :value="m" /></datalist>
+          <button v-if="canSetUp(settings.provider)" class="btn" @click="dialog = { provider: settings.provider, target: 'main' }">{{ t("aiSetUp") }}</button>
         </div>
+        <p v-if="state(settings.provider)" class="small" :class="state(settings.provider)!.bad ? 'bad' : 'muted'">{{ state(settings.provider)!.text }}</p>
         <p v-if="NEEDS_MODEL.has(settings.provider) && !settings.model.trim()" class="bad small">{{ t("aiModelNeeded") }}</p>
       </div>
     </div>
@@ -51,22 +70,27 @@ function move(i: number, by: number) {
       <div class="ai-fields">
         <span class="ai-role">{{ t("aiBackup", { n: i + 1 }) }}</span>
         <div class="row">
-          <select v-model="b.provider" :aria-label="t('provider')">
+          <select v-model="b.provider" :aria-label="t('provider')" @change="loadModels(b.provider)">
             <option v-for="p in PROVIDERS.filter((x) => x)" :key="p" :value="p">{{ name(p) }}</option>
           </select>
-          <input v-model="b.model" class="grow" :placeholder="t('modelOverride')" :aria-label="t('modelOverride')" />
+          <input v-model="b.model" class="grow" :list="`models-${i}`" :placeholder="t('modelOverride')" :aria-label="t('modelOverride')" />
+          <datalist :id="`models-${i}`"><option v-for="m in modelLists[b.provider]?.models ?? []" :key="m" :value="m" /></datalist>
+          <button v-if="canSetUp(b.provider)" class="btn" @click="dialog = { provider: b.provider, target: i }">{{ t("aiSetUp") }}</button>
           <button class="icon-btn" :disabled="i === 0" :title="t('aiUp')" :aria-label="t('aiUp')" @click="move(i, -1)">↑</button>
           <button class="icon-btn" :disabled="i === settings.backups.length - 1" :title="t('aiDown')" :aria-label="t('aiDown')" @click="move(i, 1)">↓</button>
           <button class="icon-btn" :title="t('remove')" :aria-label="t('remove')" @click="settings.backups.splice(i, 1)">×</button>
         </div>
+        <p v-if="state(b.provider)" class="small" :class="state(b.provider)!.bad ? 'bad' : 'muted'">{{ state(b.provider)!.text }}</p>
         <p v-if="NEEDS_MODEL.has(b.provider) && !b.model.trim()" class="bad small">{{ t("aiModelNeeded") }}</p>
       </div>
     </div>
 
     <div class="row">
-      <button class="btn" @click="add">{{ t("aiAdd") }}</button>
+      <button class="btn primary" @click="dialog = { target: 'backup' }">{{ t("aiAdd") }}</button>
     </div>
     <label class="check"><input v-model="settings.autoSwitch" type="checkbox" /> {{ t("aiAutoSwitch") }}</label>
     <p class="hint">{{ t("aiKeysNote") }}</p>
+
+    <AddAiDialog v-if="dialog" :provider="dialog.provider" :target="dialog.target" @close="dialog = null" />
   </div>
 </template>

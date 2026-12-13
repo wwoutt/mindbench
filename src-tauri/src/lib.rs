@@ -14,6 +14,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod ai;
 mod claude;
 mod files;
 mod local;
@@ -133,6 +134,10 @@ fn agent_start(
         let _ = old.child.wait();
     }
     let mut cmd = lumo_command(lumo.as_deref())?;
+    // The key saved in Mindbench for this provider, if any (see ai.rs).
+    if let Some((var, key)) = ai::key_env(&args) {
+        cmd.env(var, key);
+    }
     cmd.args(&args)
         .arg("acp")
         .current_dir(&cwd)
@@ -383,6 +388,10 @@ pub fn run() {
             create_skill,
             chat_dir,
             open_lumo_chat,
+            ai::ai_models,
+            ai::ai_has_key,
+            ai::ai_set_key,
+            ai::lumo_login,
             local::local_models,
             local::ollama_pull,
             claude::claude_skills,

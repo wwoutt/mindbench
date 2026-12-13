@@ -7,6 +7,7 @@ all compatible with the GPL v3. Their license texts ship with the packages
 | Library | Used for | License |
 |---|---|---|
 | [Tauri](https://tauri.app) (`tauri`, `@tauri-apps/*`, dialog, opener, updater, process and notification plugins) | Desktop shell | MIT or Apache-2.0 |
+| [keyring](https://github.com/hwchen/keyring-rs) | API keys in the system keyring | MIT or Apache-2.0 |
 | [@agentclientprotocol/sdk](https://github.com/agentclientprotocol/typescript-sdk) | ACP types | Apache-2.0 |
 | [Vue](https://vuejs.org) | UI | MIT |
 | [marked](https://marked.js.org) | Markdown | MIT |

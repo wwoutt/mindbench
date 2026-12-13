@@ -438,3 +438,22 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); 
 .ai-pick select { max-width: 260px; padding: 3px 6px; font-size: 12.5px; }
 .msg.notice.warning { border-left: 3px solid var(--accent); }
 .msg.notice.row { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
+
+/* Add an AI */
+.add-ai { width: min(600px, 94vw); max-height: 80vh; display: flex; flex-direction: column; }
+.add-ai-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.add-ai-head h2 { margin: 0; font-size: 16px; flex: 1; }
+.steps { display: flex; gap: 4px; list-style: none; margin: 0; padding: 0; }
+.steps li { width: 20px; height: 20px; border-radius: 50%; background: var(--panel-2); color: var(--muted); display: grid; place-items: center; font-size: 11px; font-weight: 700; }
+.steps li.on { background: var(--accent); color: var(--accent-ink); }
+.add-ai-body { padding: 14px 16px 16px; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.add-ai-body p { margin: 0; }
+.provider-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 8px; }
+.provider-card { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2); color: var(--text); cursor: pointer; text-align: left; }
+.provider-card:hover, .provider-card:focus-visible { border-color: var(--accent); }
+.pal-search { width: 100%; }
+.model-list { max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); display: flex; flex-direction: column; padding: 4px; }
+.model-item { text-align: left; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font-family: var(--mono); font-size: 12.5px; cursor: pointer; }
+.model-item:hover { background: var(--panel-2); }
+.model-item.on { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.row.end { justify-content: flex-end; }
