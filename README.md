@@ -34,7 +34,8 @@ the agent's plan, usage bars, and screens for skills, plugins and MCP servers.
   when they reset, in the sidebar and behind the ring next to the message box.
   Lumo's own remaining limits appear there too when Lumo sends them.
 - **Skills, plugins and MCP servers**: list, add and create them, using Lumo Code's
-  own folders and commands.
+  own folders and commands. **Skills written for Claude work too**: see
+  [Claude skills](#claude-skills).
 - **Updates from GitHub**: Mindbench checks for a newer version and installs it in
   one click. Every update is signed and checked before it is installed.
 - Dutch and English, dark and light.
@@ -70,6 +71,35 @@ the agent's plan, usage bars, and screens for skills, plugins and MCP servers.
 
    Lumo Code with Lumo as the model needs a Proton plan that includes the Lumo API.
    On the free plan, use **Open Lumo chat**, or another provider.
+
+## Claude skills
+
+Skills made for Claude (Claude Code, the Claude apps) work in Mindbench without
+changes. A skill is the same thing in both: a folder with a `SKILL.md` that starts
+with a `name` and a `description`, plus any files it needs. Lumo Code reads that
+format, and Mindbench shows the skills it finds in the `/` menu of the message box
+and under **Skills & plugins**.
+
+| Where the skill is | Used by Mindbench |
+|---|---|
+| `.claude/skills/<name>/` in a project | yes, in that project, nothing to do |
+| `.lumo/skills/` or `.agents/skills/` in a project | yes, in that project |
+| `~/.lumo/skills/<name>/` | yes, in every project and chat |
+| `~/.claude/skills/<name>/` (your personal Claude skills) | not by itself: copy or link it to `~/.lumo/skills/` |
+| Skills inside Claude plugins | not by itself: copy or link the skill folder to `~/.lumo/skills/` |
+
+To make all your personal Claude skills available in every project:
+
+```bash
+mkdir -p ~/.lumo/skills
+for d in ~/.claude/skills/*/; do ln -s "$d" ~/.lumo/skills/; done
+```
+
+A linked skill stays in step with the Claude one: edit it in one place. To use a
+skill, type `/` in the message box and pick it, or just ask for what it does: Lumo
+picks a skill by its description, as Claude does. Instructions in a skill that name
+Claude-only tools are read by Lumo as plain text, so a skill that depends on such a
+tool may need a small edit.
 
 ## Your keys and privacy
 
