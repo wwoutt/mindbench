@@ -48,6 +48,8 @@ const MAGIC: &[u8; 4] = b"MBV1";
 const BUSY_MS: u64 = 60_000;
 /// While a turn runs here, its session is written out at most this often.
 const BUSY_PUSH_MS: u64 = 10_000;
+/// A folder time younger than this may still change without its value changing.
+const SETTLE_MS: u64 = 3_000;
 
 // ---------------------------------------------------------------- vault key
 
@@ -747,7 +749,11 @@ impl Round<'_> {
                         }
                     }
                 }
-                conv.seen = mtime;
+                // File times can be coarse (a clock tick, or two seconds on FAT): a file
+                // added in the same tick as this scan leaves the folder's time as it
+                // is. So only trust a time that is a few seconds old.
+                let settled = mtime.and_then(|m| m.elapsed().ok()).is_some_and(|age| age.as_millis() >= SETTLE_MS as u128);
+                conv.seen = if settled { mtime } else { None };
             }
             if let Some(sid) = conv.meta.as_ref().map(|m| m.sid.clone()) {
                 for (dev, until) in &conv.busy {
@@ -1173,6 +1179,27 @@ mod tests {
         assert_eq!(lumo_dir_name("C:\\Users\\x"), "C--Users-x");
         assert!(safe_file_name("1797266572207_4dbd6626.jsonl"));
         assert!(!safe_file_name("../x.jsonl") && !safe_file_name(".x.jsonl") && !safe_file_name("a/b.jsonl"));
+    }
+
+    #[test]
+    fn a_new_segment_is_seen_when_the_folder_time_stays_the_same() {
+        // File times can be coarse: a segment added in the same clock tick as the
+        // last scan leaves the folder's time unchanged.
+        let base = temp("coarse");
+        std::fs::create_dir_all(base.join("sync")).unwrap();
+        let (a, b) = (Dev::new(&base, "laptop"), Dev::new(&base, "desktop"));
+        let f = "1797_coarse12.jsonl";
+        std::fs::create_dir_all(a.file(f).parent().unwrap()).unwrap();
+        a.append(f, &start(&a.project.to_string_lossy(), "coarse12-0000", "Hi"));
+        a.tick(&[]);
+        b.tick(&[]);
+        let dir = walk(&base.join("sync")).into_iter().find(|p| p.extension().is_some_and(|e| e == "seg")).unwrap().parent().unwrap().to_path_buf();
+        let then = std::fs::metadata(&dir).unwrap().modified().unwrap();
+        a.append(f, &line(2, "assistant", "Hello"));
+        assert_eq!(a.tick(&[]).pushed, 1);
+        std::fs::File::open(&dir).unwrap().set_modified(then).unwrap();
+        assert_eq!(b.tick(&[]).changed.len(), 1);
+        assert_eq!(b.read(f), a.read(f));
     }
 
     #[test]
