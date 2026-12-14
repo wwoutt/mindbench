@@ -246,8 +246,6 @@ pre.cli { background: var(--panel); border: 1px solid var(--line); border-radius
   display: flex; justify-content: space-between; align-items: center; color: var(--muted);
   font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em;
 }
-.uc-row { display: flex; gap: 6px; align-items: baseline; }
-.uc-row > :first-child { flex: 1; }
 .spin { animation: spin 1s linear infinite; display: inline-block; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .plan-badge {

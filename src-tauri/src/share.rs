@@ -178,7 +178,7 @@ pub async fn share_passphrase_has() -> bool {
     tauri::async_runtime::spawn_blocking(|| passphrase().is_ok()).await.unwrap_or(false)
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 pub struct Shared {
     /// The settings, when they came from another device and were taken over.
     settings: Option<Value>,
@@ -189,45 +189,65 @@ pub struct Shared {
     wrote: bool,
 }
 
-/// One round: take over newer settings and keys from another device (keys go
-/// straight into the keyring), then write this device's settings and keys if
-/// they changed. `since` is the time of the last settings taken over.
+/// Where a round gets and puts API keys: the system keyring in the app, a map in tests.
+struct KeyStore<'a> {
+    get: &'a dyn Fn(&str) -> Option<String>,
+    set: &'a dyn Fn(&str, &str) -> Result<(), String>,
+}
+
+/// One round: take over newer settings and keys from another device, then write
+/// this device's settings and keys if they changed. `since` is the time of the
+/// last settings taken over. `force` skips taking over and writes at once: after
+/// a deliberate passphrase change, when the file still has the old passphrase.
+#[allow(clippy::too_many_arguments)]
+fn round(
+    root: &Path,
+    pass: &str,
+    me: &str,
+    settings: Value,
+    since: u64,
+    force: bool,
+    last: &Mutex<Option<u64>>,
+    keys: &KeyStore,
+) -> Result<Shared, String> {
+    let mut out = Shared { settings: None, from: None, ts: 0, wrote: false };
+
+    if let Some(env) = read_envelope(root)? {
+        out.from = Some(env.from.clone());
+        out.ts = env.ts;
+        if !force && env.from != me && env.ts > since {
+            let plain = open(pass, &env)?;
+            let b: Bundle = serde_json::from_slice(&plain).map_err(|_| "sync-bad-file".to_string())?;
+            for (provider, key) in &b.keys {
+                if KEY_PROVIDERS.contains(&provider.as_str()) && (keys.get)(provider).as_deref() != Some(key) {
+                    (keys.set)(provider, key)?;
+                }
+            }
+            *last.lock().unwrap() = Some(fingerprint(&b));
+            out.settings = Some(b.settings);
+            return Ok(out); // write next round, with the settings applied
+        }
+    }
+
+    let b = Bundle { settings, keys: KEY_PROVIDERS.iter().filter_map(|p| Some((p.to_string(), (keys.get)(p)?))).collect() };
+    let fp = fingerprint(&b);
+    if force || *last.lock().unwrap() != Some(fp) {
+        let ts = now_ms().max(out.ts + 1);
+        let plain = serde_json::to_vec(&b).map_err(|e| e.to_string())?;
+        write_envelope(root, &seal(pass, &plain, me, ts)?)?;
+        *last.lock().unwrap() = Some(fp);
+        (out.from, out.ts, out.wrote) = (Some(me.to_string()), ts, true);
+    }
+    Ok(out)
+}
+
+/// One round with the keyring (see `round`).
 #[tauri::command]
-pub async fn share_sync(dir: String, device: String, settings: Value, since: u64) -> Result<Shared, String> {
+pub async fn share_sync(dir: String, device: String, settings: Value, since: u64, force: Option<bool>) -> Result<Shared, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = crate::sync::sync_root(&dir)?;
-        let pass = passphrase()?;
-        let me = clean_device(&device);
-        let mut out = Shared { settings: None, from: None, ts: 0, wrote: false };
-
-        if let Some(env) = read_envelope(&root)? {
-            out.from = Some(env.from.clone());
-            out.ts = env.ts;
-            if env.from != me && env.ts > since {
-                let plain = open(&pass, &env)?;
-                let b: Bundle = serde_json::from_slice(&plain).map_err(|_| "sync-bad-file".to_string())?;
-                for (provider, key) in &b.keys {
-                    if KEY_PROVIDERS.contains(&provider.as_str()) && stored_key(provider).as_deref() != Some(key) {
-                        store_key(provider, key)?;
-                    }
-                }
-                *LAST.lock().unwrap() = Some(fingerprint(&b));
-                out.settings = Some(b.settings);
-                return Ok(out); // write next round, with the settings applied
-            }
-        }
-
-        let keys = KEY_PROVIDERS.iter().filter_map(|p| Some((p.to_string(), stored_key(p)?))).collect();
-        let b = Bundle { settings, keys };
-        let fp = fingerprint(&b);
-        if *LAST.lock().unwrap() != Some(fp) {
-            let ts = now_ms().max(out.ts + 1);
-            let plain = serde_json::to_vec(&b).map_err(|e| e.to_string())?;
-            write_envelope(&root, &seal(&pass, &plain, &me, ts)?)?;
-            *LAST.lock().unwrap() = Some(fp);
-            (out.from, out.ts, out.wrote) = (Some(me), ts, true);
-        }
-        Ok(out)
+        let keys = KeyStore { get: &stored_key, set: &store_key };
+        round(&root, &passphrase()?, &clean_device(&device), settings, since, force.unwrap_or(false), &LAST, &keys)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -263,6 +283,80 @@ mod tests {
         assert_eq!(open("correct horse battery", &greedy).unwrap_err(), "sync-bad-file");
         // Two seals of the same data differ (fresh salt and nonce).
         assert_ne!(seal("correct horse battery", plain, "laptop", 42).unwrap().data, e.data);
+    }
+
+    /// Two devices sharing one folder, each with its own keys and memory.
+    struct Device {
+        name: &'static str,
+        keys: std::cell::RefCell<BTreeMap<String, String>>,
+        last: Mutex<Option<u64>>,
+        since: std::cell::Cell<u64>,
+    }
+
+    impl Device {
+        fn new(name: &'static str, keys: &[(&str, &str)]) -> Self {
+            let keys = keys.iter().map(|(p, k)| (p.to_string(), k.to_string())).collect();
+            Device { name, keys: std::cell::RefCell::new(keys), last: Mutex::new(None), since: std::cell::Cell::new(0) }
+        }
+
+        fn round(&self, root: &Path, pass: &str, settings: Value, force: bool) -> Result<Shared, String> {
+            let get = |p: &str| self.keys.borrow().get(p).cloned();
+            let set = |p: &str, k: &str| {
+                self.keys.borrow_mut().insert(p.into(), k.into());
+                Ok(())
+            };
+            let r = round(root, pass, self.name, settings, self.since.get(), force, &self.last, &KeyStore { get: &get, set: &set })?;
+            if r.settings.is_some() || r.wrote {
+                self.since.set(r.ts); // as the app does after each round
+            }
+            Ok(r)
+        }
+    }
+
+    #[test]
+    fn devices_take_over_and_do_not_bounce() {
+        let root = std::env::temp_dir().join(format!("mindbench-share-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = || std::fs::read_to_string(root.join(FILE)).unwrap();
+        let pass = "correct horse battery";
+        let laptop = Device::new("laptop", &[("anthropic", "key-from-laptop")]);
+        let desktop = Device::new("desktop", &[("openai", "key-from-desktop")]);
+        let a = serde_json::json!({"provider": "anthropic"});
+        let b = serde_json::json!({"provider": "openai"});
+
+        // The laptop shares first; doing it again changes nothing.
+        assert!(laptop.round(&root, pass, a.clone(), false).unwrap().wrote);
+        let written = file();
+        assert!(!laptop.round(&root, pass, a.clone(), false).unwrap().wrote);
+        assert_eq!(file(), written);
+
+        // The desktop joins: it takes the laptop's settings and key, keeps its own key.
+        let r = desktop.round(&root, pass, b.clone(), false).unwrap();
+        assert_eq!(r.settings, Some(a.clone()));
+        assert_eq!(desktop.keys.borrow().get("anthropic").map(String::as_str), Some("key-from-laptop"));
+        // With the settings applied, it shares only what the laptop lacks: its own key.
+        assert!(desktop.round(&root, pass, a.clone(), false).unwrap().wrote);
+        let r = laptop.round(&root, pass, a.clone(), false).unwrap();
+        assert_eq!(r.settings, Some(a.clone()));
+        assert_eq!(laptop.keys.borrow().get("openai").map(String::as_str), Some("key-from-desktop"));
+        // Now both agree: nobody writes, nothing bounces back and forth.
+        let settled = file();
+        assert!(!laptop.round(&root, pass, a.clone(), false).unwrap().wrote);
+        assert!(!desktop.round(&root, pass, a.clone(), false).unwrap().wrote);
+        assert_eq!(file(), settled);
+
+        // A wrong passphrase reads nothing and writes nothing.
+        let stranger = Device::new("tablet", &[]);
+        assert_eq!(stranger.round(&root, "a wrong passphrase", b.clone(), false).unwrap_err(), "sync-wrong-passphrase");
+        assert_eq!(file(), settled);
+
+        // Changing the passphrase on the laptop: it writes at once (force)...
+        assert!(laptop.round(&root, "a brand new passphrase", a.clone(), true).unwrap().wrote);
+        // ...the desktop with the old one can't read it until it changes too.
+        assert_eq!(desktop.round(&root, pass, a.clone(), false).unwrap_err(), "sync-wrong-passphrase");
+        assert!(desktop.round(&root, "a brand new passphrase", a.clone(), false).is_ok());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

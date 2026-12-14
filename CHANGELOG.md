@@ -3,17 +3,30 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
-## 0.4.0
+## 0.4.1
 
 - New: conversations on other devices. Choose a folder you sync yourself (Syncthing,
   Nextcloud, a network share) in Settings; Mindbench copies this computer's
   conversations there every minute and shows your other devices' conversations to
   read under **Other devices** in the sidebar. Conversations go there as they are;
-  keys only encrypted, when you switch on sharing (below).
+  keys only encrypted, when you switch on sharing (below). Each device gets its own
+  name, with four random characters, since many computers share a default name.
 - New: share settings and API keys between your devices, so you set them up once.
   With a passphrase (the same on each device), Mindbench puts your AIs, options and
   keys into the sync folder, encrypted (Argon2id and XChaCha20-Poly1305). The
   passphrase stays in each device's keyring. Lumo Code's Proton sign-in is not shared.
+- Security: images in replies are no longer loaded from the internet. A reply could
+  otherwise send data out through an image address, for example after Lumo read a
+  booby-trapped file.
+- Security (Windows): "Open" in the changes panel now shows scripts such as `.js`,
+  `.wsf`, `.hta` and `.reg` in their folder instead of opening them, because Windows
+  would run them.
+- For developers: the dev bridge only answers the dev UI, so other websites can't
+  make it run programs.
+
+## 0.4.0
+
+Not released on its own: its changes are in 0.4.1.
 
 ## 0.3.2
 

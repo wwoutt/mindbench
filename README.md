@@ -196,8 +196,8 @@ network share or a NAS. Mindbench has no server or account of its own.
 
 1. In **Settings > Conversations on other devices**, choose the synced folder. Use a
    folder just for this.
-2. Check **This device's name**; it starts as the computer's name. Each device needs a
-   different name.
+2. Check **This device's name**; it starts as the computer's name with four random
+   characters (many computers share a default name). Each device needs a different name.
 3. Do the same on your other devices, with the same synced folder.
 
 Every minute Mindbench copies this computer's new and grown conversations into
@@ -215,7 +215,8 @@ conflict copies and temporary files are left alone. Clear the folder field to st
 
 With a sync folder set, you can also share your settings and API keys, so you set
 them up on one device only. Choose a passphrase under **Share settings and keys**, and
-the same passphrase on your other devices.
+the same passphrase on your other devices. To change it, change it on one device and
+then enter the new one on the others.
 
 - Shared: the AIs (main AI, backup AIs, models), switching by itself, the options, the
   notifications and updates switches, the usage budgets, and the API keys Mindbench
@@ -284,6 +285,8 @@ that handles tool calls (the suggestions do).
   itself sends nothing over the network for this; your sync program does. Shared
   settings and API keys only go there encrypted with your passphrase (see
   [Sharing settings and keys](#sharing-settings-and-keys)).
+- Images in replies are not loaded from the internet, so a reply can't send data out
+  through an image address (for example after Lumo read a booby-trapped file).
 - The Lumo chat window is Proton's own website. It gets none of Mindbench's
   permissions, so the site can't reach your files or the app.
 - Apart from the Lumo chat window, Mindbench itself connects only to GitHub, to look

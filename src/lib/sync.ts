@@ -70,11 +70,11 @@ interface Shared {
 /** Takes over newer settings and keys from another device, then shares this
  *  device's if they changed. Keys never pass through here: Rust moves them
  *  between the keyring and the encrypted file. */
-async function shareRound(): Promise<void> {
+async function shareRound(force = false): Promise<void> {
   if (!sync.sharing) return;
   try {
     const since = Number(localStorage.getItem(APPLIED) ?? 0);
-    const r = await call<Shared>("share_sync", { dir: settings.syncDir, device: await deviceName(), settings: sharedSettings(), since });
+    const r = await call<Shared>("share_sync", { dir: settings.syncDir, device: await deviceName(), settings: sharedSettings(), since, force });
     if (r.settings) {
       const before = JSON.stringify(LAUNCH.map((k) => settings[k as keyof Settings]));
       for (const k of SHARED) if (k in r.settings) (settings as Record<string, unknown>)[k] = r.settings[k];
@@ -89,13 +89,23 @@ async function shareRound(): Promise<void> {
   }
 }
 
-/** Sets the passphrase on this device (empty: stop sharing) and shares at once. */
+/** Sets the passphrase on this device (empty: stop sharing) and shares at once.
+ *  A device that shared before (a changed passphrase) takes over what is there
+ *  if the new passphrase opens it, and otherwise writes with the new one: the
+ *  file still has the old passphrase. A device joining only takes over, so a
+ *  typo can't overwrite what the other devices shared. */
 export async function setPassphrase(passphrase: string): Promise<void> {
+  const change = sync.sharing && !!passphrase && !!localStorage.getItem(APPLIED);
   await call("share_passphrase_set", { passphrase });
   sync.sharing = !!passphrase;
   sync.shareError = "";
   if (!passphrase) {
     sync.sharedFrom = null;
+    return;
+  }
+  if (change) {
+    await shareRound();
+    if (sync.shareError === "sync-wrong-passphrase") await shareRound(true);
     return;
   }
   localStorage.removeItem(APPLIED); // take over what the other devices shared first
@@ -105,10 +115,14 @@ export async function setPassphrase(passphrase: string): Promise<void> {
 let skipCwd: string | null = null;
 let timer: ReturnType<typeof setInterval> | undefined;
 
-/** This device's folder name: the one set in Settings, or the computer's name. */
+/** This device's folder name: the one set in Settings, or the computer's name
+ *  with four random characters, since many computers share a default name
+ *  ("fedora", "bazzite") and two devices with one name can't see each other. */
 export async function deviceName(): Promise<string> {
   if (!settings.deviceName.trim()) {
-    settings.deviceName = await call<string>("device_name").catch(() => "computer");
+    const base = await call<string>("device_name").catch(() => "computer");
+    const tag = [...crypto.getRandomValues(new Uint8Array(2))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    settings.deviceName = `${base.slice(0, 34)}-${tag}`; // names are cut at 40
     saveSettings();
   }
   return settings.deviceName.trim();

@@ -447,7 +447,7 @@ const commands = {
     return null;
   },
   share_passphrase_has: () => !!devPass,
-  share_sync: ({ dir, device, settings, since }) => {
+  share_sync: ({ dir, device, settings, since, force }) => {
     const root = syncRoot(dir);
     if (!devPass) throw "sync-no-passphrase";
     const me = cleanDevice(device);
@@ -457,7 +457,7 @@ const commands = {
       let env;
       try { env = JSON.parse(readFileSync(shareFile(root), "utf8")); } catch { throw "sync-bad-file"; }
       Object.assign(out, { from: env.from, ts: env.ts });
-      if (env.from !== me && env.ts > since) {
+      if (!force && env.from !== me && env.ts > since) {
         const b = JSON.parse(devOpen(devPass, env).toString("utf8"));
         for (const [p, k] of Object.entries(b.keys ?? {})) if (KEY_VARS[p]) devKeys.set(p, k);
         lastShared = canon(b);
@@ -467,7 +467,7 @@ const commands = {
     }
     const keys = Object.fromEntries(Object.keys(KEY_VARS).filter((p) => devKeys.has(p)).map((p) => [p, devKeys.get(p)]));
     const b = { settings, keys };
-    if (canon(b) !== lastShared) {
+    if (force || canon(b) !== lastShared) {
       const ts = Math.max(Date.now(), out.ts + 1);
       const tmp = path.join(root, ".syncthing.mindbench-settings.enc.tmp");
       writeFileSync(tmp, JSON.stringify(devSeal(devPass, Buffer.from(JSON.stringify(b)), me, ts)));
@@ -604,6 +604,9 @@ const commands = {
 http
   .createServer(async (req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "http://localhost:1420");
+    // Only the dev UI may call in: any other website could otherwise make the
+    // browser POST here and run programs (CORS only hides the answer).
+    if (req.headers.origin !== "http://localhost:1420") return res.writeHead(403).end();
     if (req.method === "OPTIONS") return res.writeHead(204, { "Access-Control-Allow-Headers": "*" }).end();
     if (req.url === "/events") {
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });

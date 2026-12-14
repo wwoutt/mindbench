@@ -70,6 +70,19 @@ const RUNNABLE: &[&str] = &[
     "exe", "msi", "bat", "cmd", "com", "scr", "ps1", "vbs", "lnk", "jar", "sh", "bash", "desktop", "appimage", "app",
     "command", "run", "bin",
 ];
+/// On Windows also scripts Windows Script Host runs on a double click (`.js`,
+/// `.wsf`, …) and files that change settings (`.reg`, `.cpl`, `.msc`). Elsewhere
+/// these open in an editor.
+const RUNNABLE_ON_WINDOWS: &[&str] = &[
+    "js", "jse", "vbe", "wsf", "wsh", "hta", "reg", "cpl", "msc", "msp", "pif", "scf", "url", "psm1", "application",
+    "appref-ms",
+];
+
+/// Whether opening `path` could run it (`windows`: as on Windows).
+fn runnable(path: &Path, windows: bool) -> bool {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    RUNNABLE.contains(&ext.as_str()) || (windows && RUNNABLE_ON_WINDOWS.contains(&ext.as_str()))
+}
 
 /// Opens a file with its default program (an editor for code), or shows it in
 /// its folder when it is a program or script.
@@ -79,8 +92,7 @@ pub fn open_path(app: AppHandle, path: String) -> Result<(), String> {
     if !p.exists() {
         return Err("not-found".into());
     }
-    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if p.is_dir() || !RUNNABLE.contains(&ext.as_str()) {
+    if p.is_dir() || !runnable(&p, cfg!(windows)) {
         app.opener().open_path(path, None::<&str>).map_err(|e| e.to_string())
     } else {
         app.opener().reveal_item_in_dir(p).map_err(|e| e.to_string())
@@ -125,6 +137,19 @@ mod tests {
         let files = project_files(root.to_string_lossy().into_owned());
         assert_eq!(files, [".github/ci.yml", "README.md", "src/main.rs"]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scripts_and_programs_are_not_opened() {
+        for f in ["app.js", "SETUP.EXE", "x.jse", "a.wsf", "b.hta", "c.reg", "d.cpl", "run.sh", "t.vbs", "my.desktop"] {
+            assert!(runnable(Path::new(f), true), "{f}");
+        }
+        for f in ["main.rs", "README.md", "app.ts", "page.html", "data.json", "Makefile"] {
+            assert!(!runnable(Path::new(f), true), "{f}");
+        }
+        // Elsewhere a .js file is code to read, not a script the system runs.
+        assert!(!runnable(Path::new("app.js"), false));
+        assert!(runnable(Path::new("run.sh"), false));
     }
 
     #[test]
