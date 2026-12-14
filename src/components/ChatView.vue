@@ -1,5 +1,6 @@
 <!-- Mindbench. Copyright (C) 2026 wwoutt. GPL-3.0-or-later. -->
 <script setup lang="ts">
+import { errorMessage } from "../lib/ai";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import type { AgentConnection, SessionView } from "../lib/agent";
 import { t, type Key } from "../lib/i18n";
@@ -75,7 +76,7 @@ watch(
 );
 
 function errorText(text: string) {
-  return text.startsWith("stopReason_") ? t(text as Key) : text;
+  return text.startsWith("stopReason_") ? t(text as Key) : errorMessage(text);
 }
 
 const chain = computed(() => aiChain(settings));

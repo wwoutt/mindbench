@@ -2,11 +2,13 @@
 // Copyright (C) 2026 wwoutt. Licensed under the GNU GPL v3 or later; see LICENSE.
 //
 // The models each AI provider offers, and setting a provider up: a Proton sign-in
-// for Lumo, an API key for Claude, OpenAI and OpenRouter (checked, then kept in the
+// for Lumo, an API key for Claude, OpenAI, OpenRouter, Groq and Gemini (checked, then kept in the
 // system keyring by src-tauri/src/ai.rs), nothing for local models.
 
 import { reactive } from "vue";
 import { call, openExternal } from "./bridge";
+import { freeAi } from "./freeAis";
+import { t } from "./i18n";
 import { settings } from "./settings";
 
 export type SetupKind = "proton" | "key" | "local" | "none";
@@ -24,6 +26,8 @@ export const PROVIDER_INFO: ProviderInfo[] = [
   { id: "anthropic", kind: "key", keyPage: "https://console.anthropic.com/settings/keys" },
   { id: "openai", kind: "key", keyPage: "https://platform.openai.com/api-keys" },
   { id: "openrouter", kind: "key", keyPage: "https://openrouter.ai/keys" },
+  { id: "groq", kind: "key", keyPage: freeAi("groq")?.keyPage },
+  { id: "gemini", kind: "key", keyPage: freeAi("gemini")?.keyPage },
   { id: "ollama", kind: "local" },
   { id: "lmstudio", kind: "local" },
 ];
@@ -72,7 +76,7 @@ export async function loadModels(provider: string, force = false): Promise<Model
   } catch (e) {
     l.models = [];
     l.note = null;
-    l.error = String(e);
+    l.error = errorMessage(e);
   } finally {
     l.loading = false;
     l.at = Date.now();
@@ -111,6 +115,12 @@ export async function signInProton(): Promise<void> {
 export const openKeyPage = (p: ProviderInfo) => p.keyPage && openExternal(p.keyPage);
 
 /** What the error means for setting up: no key / bad key, not signed in, not running. */
+/** An error from ai.rs in words, for the codes Mindbench makes itself. */
+export function errorMessage(e: unknown): string {
+  const s = String(e);
+  return s === "providers-json-invalid" ? t("providersJsonInvalid") : s;
+}
+
 export function setupProblem(error: string): "key" | "signin" | "offline" | "other" | null {
   if (!error) return null;
   if (/_API_KEY|api key|401|403|unauthori[sz]ed|invalid.*key|incorrect.*key/i.test(error)) return "key";

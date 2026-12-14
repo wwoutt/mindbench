@@ -23,18 +23,60 @@ use std::process::Stdio;
 
 pub(crate) const SERVICE: &str = "io.github.wwoutt.mindbench";
 
+/// Free AIs Lumo Code has no provider of its own for: (id, OpenAI-compatible base
+/// URL, key variable). Mindbench adds them to $LUMO_HOME/providers.json when they are
+/// used (see `ensure_provider`; limits and sources are in src/lib/freeAis.ts).
+const EXTRA_PROVIDERS: [(&str, &str, &str); 2] = [
+    ("groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY"),
+    ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY"),
+];
+
 /// The environment variable Lumo Code reads this provider's key from.
 pub fn key_var(provider: &str) -> Option<&'static str> {
     match provider {
         "anthropic" => Some("ANTHROPIC_API_KEY"),
         "openai" => Some("OPENAI_API_KEY"),
         "openrouter" => Some("OPENROUTER_API_KEY"),
-        _ => None,
+        _ => EXTRA_PROVIDERS.iter().find(|p| p.0 == provider).map(|p| p.2),
     }
 }
 
 /// The providers whose key Mindbench can keep.
-pub(crate) const KEY_PROVIDERS: [&str; 3] = ["anthropic", "openai", "openrouter"];
+pub(crate) const KEY_PROVIDERS: [&str; 5] = ["anthropic", "openai", "openrouter", "groq", "gemini"];
+
+/// Makes sure Lumo Code knows `provider` when it is one Mindbench adds itself.
+pub(crate) fn ensure_provider(provider: &str) -> Result<(), String> {
+    let Some(&(id, url, var)) = EXTRA_PROVIDERS.iter().find(|p| p.0 == provider) else { return Ok(()) };
+    add_provider(&crate::lumo_home().ok_or("no-home")?.join("providers.json"), id, url, var)
+}
+
+/// Adds `id` to a providers.json when it isn't there. Never changes or removes what
+/// is in the file: a provider you set up yourself under that name stays yours, and a
+/// file that isn't valid JSON is left alone.
+fn add_provider(file: &std::path::Path, id: &str, url: &str, var: &str) -> Result<(), String> {
+    let mut v: Value = match std::fs::read_to_string(file) {
+        Ok(text) if !text.trim().is_empty() => serde_json::from_str(&text).map_err(|_| "providers-json-invalid")?,
+        Ok(_) => serde_json::json!({}),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(e) => return Err(e.to_string()),
+    };
+    let root = v.as_object_mut().ok_or("providers-json-invalid")?;
+    let providers = root.entry("providers").or_insert_with(|| serde_json::json!({})).as_object_mut().ok_or("providers-json-invalid")?;
+    if providers.contains_key(id) {
+        return Ok(());
+    }
+    providers.insert(id.into(), serde_json::json!({ "base_url": url, "api_key_env": var }));
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = file.with_extension("json.mindbench-new");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&v).map_err(|e| e.to_string())? + "\n").map_err(|e| e.to_string())?;
+    // Keep the file's permissions: it may hold keys someone put there.
+    if let Ok(meta) = std::fs::metadata(file) {
+        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    }
+    std::fs::rename(&tmp, file).map_err(|e| e.to_string())
+}
 
 /// Stores a key in the system keyring, without checking it.
 pub(crate) fn store_key(provider: &str, key: &str) -> Result<(), String> {
@@ -158,6 +200,7 @@ fn list_models(provider: &str, key: Option<String>, lumo: Option<&str>) -> Resul
         cmd.args(["--provider", provider]);
     }
     let real = effective(provider);
+    ensure_provider(&real)?;
     if let (Some(var), Some(key)) = (key_var(&real), key.or_else(|| stored_key(&real))) {
         cmd.env(var, key);
     }
@@ -251,6 +294,31 @@ pub async fn lumo_login(lumo: Option<String>) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn adds_providers_without_touching_the_rest() {
+        let dir = std::env::temp_dir().join(format!("mindbench-providers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("providers.json");
+        // No file yet: made.
+        add_provider(&file, "groq", "https://g/v1", "GROQ_API_KEY").unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(v["providers"]["groq"]["api_key_env"], "GROQ_API_KEY");
+        // Someone's own entries and settings stay as they are, also one named like ours.
+        std::fs::write(&file, r#"{"providers":{"groq":{"base_url":"https://mine/v1","api_key":"x"},"work":{"base_url":"https://w/v1"}},"other":1}"#).unwrap();
+        add_provider(&file, "groq", "https://g/v1", "GROQ_API_KEY").unwrap();
+        add_provider(&file, "gemini", "https://ge/v1", "GEMINI_API_KEY").unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(v["providers"]["groq"]["base_url"], "https://mine/v1");
+        assert_eq!(v["providers"]["work"]["base_url"], "https://w/v1");
+        assert_eq!(v["providers"]["gemini"]["base_url"], "https://ge/v1");
+        assert_eq!(v["other"], 1);
+        // A broken file is left alone.
+        std::fs::write(&file, "{ not json").unwrap();
+        assert_eq!(add_provider(&file, "gemini", "https://ge/v1", "GEMINI_API_KEY").unwrap_err(), "providers-json-invalid");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Anthropic without a key answers 401: the request and TLS work.
     /// `cargo test anthropic_reachable -- --ignored` (needs the network).
     #[test]
@@ -268,6 +336,11 @@ mod tests {
         assert_eq!(provider_in(&args), Some("openai"));
         assert_eq!(key_var("openai"), Some("OPENAI_API_KEY"));
         assert_eq!(key_var("ollama"), None);
+        assert_eq!(key_var("groq"), Some("GROQ_API_KEY"));
+        assert_eq!(key_var("gemini"), Some("GEMINI_API_KEY"));
+        for p in KEY_PROVIDERS {
+            assert!(key_var(p).is_some(), "{p}");
+        }
     }
 }
 

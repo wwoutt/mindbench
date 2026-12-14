@@ -160,18 +160,21 @@ The next session starts with the main AI again.
 
 **+ Add an AI** (or **Set up…** next to an AI) opens a window in three steps:
 
-1. **Pick the provider**: Lumo, Claude, OpenAI, OpenRouter, Ollama or LM Studio.
+1. **Pick the provider**: Lumo, Claude, OpenAI, OpenRouter, Groq, Gemini, Ollama or
+   LM Studio.
 2. **Set it up.** Mindbench first checks whether the provider already works (a key
    from `lumo setup` or an environment variable counts). If not:
    - **Lumo**: sign in with Proton; Lumo Code opens your browser (`lumo login`). If
      you're signed in but your plan has no Lumo API, Mindbench says so.
-   - **Claude, OpenAI, OpenRouter**: paste an API key. Mindbench checks it with the
-     provider right away and only saves it when it works.
+   - **Claude, OpenAI, OpenRouter, Groq, Gemini**: paste an API key. Mindbench checks
+     it with the provider right away and only saves it when it works. Groq and Gemini
+     keys are free, without payment details (see [Free AIs](#free-ais)).
    - **Ollama, LM Studio**: start the program and load a model; no key.
 3. **Pick a model** from the list the provider itself gives (`lumo models`), with a
    search field, or type another name. For Claude, Lumo Code can't fetch Anthropic's
    list; Mindbench asks Anthropic itself when it has your key, and otherwise offers
-   the current Claude models. Add it as a backup or make it the main AI.
+   the current Claude models. Models you can use for free come first, with their free
+   limits. Add it as a backup or make it the main AI.
 
 The model fields in the list of AIs also suggest the provider's models, and show
 whether each AI works.
@@ -182,12 +185,33 @@ A key you enter in Mindbench is kept in your **system keyring** (GNOME Keyring o
 KWallet on Linux, the Keychain on macOS, the Credential Manager on Windows), never
 in a file, a setting or the repository. Mindbench hands it to Lumo Code as the
 environment variable Lumo Code reads (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
-`OPENROUTER_API_KEY`) when it starts Lumo Code with that provider; it goes nowhere
-else. **Remove the saved key** in the same window deletes it again.
+`OPENROUTER_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`) when it starts Lumo Code with
+that provider; it goes nowhere else (and into the sync folder only encrypted, when you
+share keys). **Remove the saved key** in the same window deletes it again.
 
 Keys set the usual way, with `lumo setup` or as environment variables, keep working.
 A local model needs no key and makes a free last backup: use **As backup** in the
 local model list.
+
+### Free AIs
+
+Mindbench is made to get as much as possible out of free accounts, one per provider
+(more accounts at one provider is against their terms). Free today, with limits that
+the providers change now and then (Mindbench keeps them, with where they come from, in
+`src/lib/freeAis.ts`):
+
+| AI | Free limit | Note |
+|---|---|---|
+| Lumo | your Proton plan's (Lumo Code reports it) | end-to-end encrypted |
+| Groq | 10 requests a minute, 100 a day, per model | |
+| OpenRouter, models ending in `:free` | 20 a minute, 50 a day (1,000 once you bought 10 credits) | some free models log prompts: check the model's page |
+| Gemini | per model, shown in Google AI Studio | Google may use what you send for free to improve its products: not for private code |
+| Ollama, LM Studio | none, runs on your computer | |
+
+Lumo Code has no provider of its own for Groq and Gemini. When you add one, Mindbench
+adds it to `~/.lumo/providers.json` (`base_url` and `api_key_env`, no key). It never
+changes or removes what is there: a provider you set up yourself under the same name
+stays yours, and a file that isn't valid JSON is left alone (Mindbench says so).
 
 ## Conversations on other devices
 
@@ -455,6 +479,7 @@ it call a tool, so permission prompts and diffs can be seen.
 | `src/lib/local.ts` | Local models: find, download, use |
 | `src/lib/attachments.ts` | Images, files and `@` mentions in a message |
 | `src/lib/fallback.ts` | Backup AIs: when an AI has run out |
+| `src/lib/freeAis.ts` | Free AIs and their free limits, with sources (for spreading work over them) |
 | `src/lib/ai.ts` | Model lists per provider, keys, Proton sign-in |
 | `src/components/AddAiDialog.vue` | The "Add an AI" window |
 | `src-tauri/src/ai.rs` | `lumo models`, keys in the system keyring, `lumo login` |

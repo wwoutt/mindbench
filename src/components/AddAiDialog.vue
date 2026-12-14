@@ -7,6 +7,7 @@ import { computed, nextTick, onMounted, ref } from "vue";
 import { restartAll } from "../lib/agent";
 import {
   forgetKey,
+  errorMessage,
   hasKey,
   loadModels,
   modelLists,
@@ -18,6 +19,7 @@ import {
   signInProton,
 } from "../lib/ai";
 import { PROVIDER_NAMES } from "../lib/fallback";
+import { freeAi, freeLimits } from "../lib/freeAis";
 import { t } from "../lib/i18n";
 import { saveSettings, settings } from "../lib/settings";
 import { refreshUsage } from "../lib/usage";
@@ -50,10 +52,23 @@ const keyInput = ref<HTMLInputElement | null>(null);
 
 const name = (p: string) => PROVIDER_NAMES[p] ?? p;
 
+const free = computed(() => freeAi(chosen.value));
+/** Free models first. */
 const shown = computed(() => {
   const words = filter.value.toLowerCase().split(/\s+/).filter(Boolean);
-  return (models.value?.models ?? []).filter((m) => words.every((w) => m.toLowerCase().includes(w)));
+  const all = (models.value?.models ?? []).filter((m) => words.every((w) => m.toLowerCase().includes(w)));
+  return [...all.filter(isFree), ...all.filter((m) => !isFree(m))];
 });
+function isFree(m: string): boolean {
+  return !!freeLimits(chosen.value, m);
+}
+/** "100 a day, 10 a minute" for a model with known free limits. */
+function freeText(m: string): string {
+  const l = freeLimits(chosen.value, m);
+  if (!l) return "";
+  const parts = [l.rpd && t("aiFreePerDay", { n: l.rpd }), l.rpm && t("aiFreePerMinute", { n: l.rpm })].filter(Boolean);
+  return parts.length ? `${t("aiFree")}: ${parts.join(", ")}` : t("aiFree");
+}
 
 /** Picks a provider and checks whether it works as it is. */
 async function choose(p: string) {
@@ -79,7 +94,7 @@ async function checkKey() {
     keySaved.value = true;
     step.value = "model";
   } catch (e) {
-    error.value = String(e);
+    error.value = errorMessage(e);
   } finally {
     busy.value = false;
   }
@@ -186,6 +201,8 @@ onMounted(() => {
 
           <template v-else-if="info.kind === 'key'">
             <p>{{ t("aiKeyAsk", { name: name(chosen) }) }}</p>
+            <p v-if="free" class="hint">{{ t("aiFreeKey", { name: name(chosen) }) }}</p>
+            <p v-if="free?.trainsOnFree" class="warning small">{{ t("aiTrainsOnFree", { name: name(chosen) }) }}</p>
             <p v-if="keySaved && problem === 'key'" class="bad small">{{ t("aiKeyRejected") }}</p>
             <p v-else-if="models?.error && problem !== 'key'" class="bad small">{{ models.error }}</p>
             <form class="row" @submit.prevent="checkKey">
@@ -226,6 +243,7 @@ onMounted(() => {
           <template v-else>✓ {{ t("aiReady", { name: name(chosen), n: models?.models.length ?? 0 }) }}</template>
           <template v-if="info.kind === 'key'"> · <a href="#" @click.prevent="step = 'setup'">{{ t("aiKeyChange") }}</a></template>
         </p>
+        <p v-if="free?.trainsOnFree" class="warning small">{{ t("aiTrainsOnFree", { name: name(chosen) }) }}</p>
         <input v-model="filter" class="pal-search" :placeholder="t('aiFilterModels')" :aria-label="t('aiFilterModels')" />
         <div class="model-list" role="listbox" :aria-label="t('aiModels')">
           <button
@@ -237,7 +255,7 @@ onMounted(() => {
             :class="{ on: pick === m && !other.trim() }"
             @click="(pick = m), (other = '')"
             @dblclick="apply(target)"
-          >{{ m }}</button>
+          >{{ m }}<span v-if="isFree(m)" class="muted small"> · {{ freeText(m) }}</span></button>
           <p v-if="!shown.length" class="muted small">{{ t("aiNoMatch") }}</p>
         </div>
         <label class="field">

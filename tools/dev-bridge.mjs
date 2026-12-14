@@ -190,14 +190,37 @@ async function getJson(url) {
 }
 
 
-const KEY_VARS = { anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY", openrouter: "OPENROUTER_API_KEY" };
+const KEY_VARS = { anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY", openrouter: "OPENROUTER_API_KEY", groq: "GROQ_API_KEY", gemini: "GEMINI_API_KEY" };
 const devKeys = new Map();
+// Same as ai.rs: free AIs Lumo Code has no provider for go into providers.json,
+// without changing what is there.
+const EXTRA_PROVIDERS = {
+  groq: { base_url: "https://api.groq.com/openai/v1", api_key_env: "GROQ_API_KEY" },
+  gemini: { base_url: "https://generativelanguage.googleapis.com/v1beta/openai", api_key_env: "GEMINI_API_KEY" },
+};
+function ensureProvider(id) {
+  if (!EXTRA_PROVIDERS[id]) return;
+  const file = path.join(lumoHome, "providers.json");
+  let v = {};
+  if (existsSync(file)) {
+    const text = readFileSync(file, "utf8");
+    if (text.trim()) try { v = JSON.parse(text); } catch { throw "providers-json-invalid"; }
+  }
+  if (typeof v !== "object" || Array.isArray(v) || !v) throw "providers-json-invalid";
+  v.providers ??= {};
+  if (v.providers[id]) return;
+  v.providers[id] = EXTRA_PROVIDERS[id];
+  mkdirSync(lumoHome, { recursive: true });
+  writeFileSync(file + ".mindbench-new", JSON.stringify(v, null, 2) + "\n");
+  renameSync(file + ".mindbench-new", file);
+}
 function aiModels(provider, key, lumo) {
   const bin = findLumo(lumo);
   if (!bin) throw "lumo-not-found";
   const env = { ...process.env, NO_COLOR: "1" };
   let real = provider;
   if (!real) try { real = JSON.parse(readFileSync(path.join(lumoHome, "config.json"), "utf8")).provider ?? ""; } catch {}
+  ensureProvider(real);
   const k = key ?? devKeys.get(real);
   if (KEY_VARS[real] && k) env[KEY_VARS[real]] = k;
   const args = ["models", "--json", ...(provider ? ["--provider", provider] : [])];
@@ -232,6 +255,7 @@ const commands = {
     if (!existsSync(cwd)) throw `folder not found: ${cwd}`;
     const gen = generation++;
     const p = args[args.indexOf("--provider") + 1];
+    if (args.includes("--provider")) ensureProvider(p);
     const keyEnv = args.includes("--provider") && KEY_VARS[p] && devKeys.has(p) ? { [KEY_VARS[p]]: devKeys.get(p) } : {};
     const child = spawn(bin, [...args, "acp"], { cwd, env: { ...process.env, ...keyEnv, ...env, NO_COLOR: "1" } });
     agents.set(id, { child, gen });

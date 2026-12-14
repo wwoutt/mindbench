@@ -32,7 +32,7 @@ export interface Settings {
   projectLinks: Record<string, string>;
 }
 
-export const PROVIDERS = ["", "lumo", "anthropic", "openai", "openrouter", "ollama", "lmstudio", "mock"];
+export const PROVIDERS = ["", "lumo", "anthropic", "openai", "openrouter", "groq", "gemini", "ollama", "lmstudio", "mock"];
 
 const defaults: Settings = {
   provider: "",

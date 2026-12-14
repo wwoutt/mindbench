@@ -21,6 +21,8 @@ export const PROVIDER_NAMES: Record<string, string> = {
   anthropic: "Claude",
   openai: "OpenAI",
   openrouter: "OpenRouter",
+  groq: "Groq",
+  gemini: "Gemini",
   ollama: "Ollama",
   lmstudio: "LM Studio",
   mock: "Mock",
@@ -33,7 +35,7 @@ export function aiLabel(e: AiEntry, fallback = "Lumo Code"): string {
 }
 
 /** Providers that have no default model: Lumo Code needs `--model` for them. */
-export const NEEDS_MODEL = new Set(["anthropic", "openai", "openrouter", "ollama", "lmstudio"]);
+export const NEEDS_MODEL = new Set(["anthropic", "openai", "openrouter", "groq", "gemini", "ollama", "lmstudio"]);
 
 const OUT_OF_TOKENS =
   /HTTP (402|429)\b|insufficient[_ ](credits|quota|funds|balance)|exceeded your (current )?quota|credit balance is too low|out of (tokens|credits)|(usage|token|daily|weekly|monthly|plan) limit|limit (reached|exceeded)|quota|billing|needs a plan that includes the Lumo API|is on the free plan|rate.?limit/i;

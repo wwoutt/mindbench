@@ -136,6 +136,9 @@ fn agent_start(
         let _ = old.child.kill();
         let _ = old.child.wait();
     }
+    if let Some(p) = ai::provider_in(&args) {
+        ai::ensure_provider(p)?;
+    }
     let mut cmd = lumo_command(lumo.as_deref())?;
     // The key saved in Mindbench for this provider, if any (see ai.rs).
     if let Some((var, key)) = ai::key_env(&args) {

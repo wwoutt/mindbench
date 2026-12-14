@@ -3,6 +3,14 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
+## Unreleased
+
+- New: Groq and Gemini under **Add an AI**, both with a free key. Free models come first
+  in the model list, with their free limits; Gemini comes with a warning that Google may
+  use what you send for free. Mindbench adds them to Lumo Code's `providers.json`
+  without changing anything else in it. Their keys are kept in the keyring and shared
+  (encrypted) like the others.
+
 ## 0.5.1
 
 - New: carry on on any device, through a folder you sync yourself (Syncthing, Nextcloud,

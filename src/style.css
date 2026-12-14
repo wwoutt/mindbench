@@ -470,3 +470,4 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); 
 .row.spread { justify-content: space-between; align-items: flex-start; gap: 12px; }
 .link-like { background: none; border: 0; padding: 0; text-align: left; color: inherit; cursor: pointer; flex: 1; font: inherit; }
 .push-right { margin-left: auto; }
+p.warning { color: var(--accent); }
