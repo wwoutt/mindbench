@@ -42,6 +42,8 @@ the agent's plan, usage bars, and screens for skills, plugins and MCP servers.
   revert only happens while the file is still exactly as Lumo left it, so your own
   later edits are never overwritten.
 - **Search all conversations**, in Chat and every project, and open a result.
+- **Conversations on other devices**, through a folder you sync yourself (Syncthing,
+  Nextcloud, a NAS), to read.
 - **Notifications** when Lumo finishes a long task (15 seconds or more) or asks for
   permission while you work in another window.
 - **Export a conversation as Markdown**, with messages, tool calls and diffs.
@@ -186,6 +188,54 @@ Keys set the usual way, with `lumo setup` or as environment variables, keep work
 A local model needs no key and makes a free last backup: use **As backup** in the
 local model list.
 
+## Conversations on other devices
+
+Mindbench can show the conversations of your other computers, through a folder you
+sync between them yourself: with [Syncthing](https://syncthing.net/), Nextcloud, a
+network share or a NAS. Mindbench has no server or account of its own.
+
+1. In **Settings > Conversations on other devices**, choose the synced folder. Use a
+   folder just for this.
+2. Check **This device's name**; it starts as the computer's name. Each device needs a
+   different name.
+3. Do the same on your other devices, with the same synced folder.
+
+Every minute Mindbench copies this computer's new and grown conversations into
+`<folder>/<device name>/`. **Other devices** in the sidebar then lists the other
+devices' conversations, which you can read but not continue: carry on on the device
+itself. That way two devices never write to the same file.
+
+Only Lumo Code's session files (`~/.lumo/sessions`) go into the folder, never the rest
+of `~/.lumo` with your keys and sign-in. A conversation holds what was said and done in
+it, including file contents Lumo read, so keep the folder as private as your projects.
+Mindbench refuses a folder inside `~/.lumo` (or one that contains it). Syncthing's
+conflict copies and temporary files are left alone. Clear the folder field to stop.
+
+### Sharing settings and keys
+
+With a sync folder set, you can also share your settings and API keys, so you set
+them up on one device only. Choose a passphrase under **Share settings and keys**, and
+the same passphrase on your other devices.
+
+- Shared: the AIs (main AI, backup AIs, models), switching by itself, the options, the
+  notifications and updates switches, the usage budgets, and the API keys Mindbench
+  keeps in the keyring (Claude, OpenAI, OpenRouter).
+- Not shared: Lumo Code's Proton sign-in (`lumo login`, kept by Lumo Code in `~/.lumo`;
+  sign in once on each device), folders, the path to `lumo`, the device name and the
+  language.
+- Everything goes into one file, `mindbench-settings.enc` in the sync folder,
+  encrypted with XChaCha20-Poly1305. The key comes from your passphrase through
+  Argon2id (64 MiB, 3 passes, a fresh salt each time). Who wrote it and when is
+  readable but bound to the data, so it can't be changed unnoticed.
+- The passphrase never goes into the folder: each device keeps it in its own system
+  keyring. The keys move between the keyring and the file in Mindbench's Rust side and
+  never reach the window. Anyone who has the file and your passphrase can read your
+  keys, so pick a passphrase you don't use elsewhere.
+- Every minute Mindbench takes over newer settings from another device (and restarts
+  Lumo Code if the AI changed), then shares its own if they changed. The last change
+  wins. A device joining takes over what was shared first and adds the keys only it
+  had. A key you delete on one device, delete on the others too.
+
 ## Keyboard shortcuts
 
 | Keys | Does |
@@ -229,6 +279,11 @@ that handles tool calls (the suggestions do).
 - Conversations are stored by Lumo Code on your computer (`~/.lumo/sessions`). When
   you are signed in to Lumo, Lumo Code also keeps an end-to-end encrypted copy in your
   Lumo account; switch on **Local only** in Settings to stop that.
+- With a sync folder set, Mindbench copies Lumo Code's session files there and nothing
+  else (see [Conversations on other devices](#conversations-on-other-devices)). Mindbench
+  itself sends nothing over the network for this; your sync program does. Shared
+  settings and API keys only go there encrypted with your passphrase (see
+  [Sharing settings and keys](#sharing-settings-and-keys)).
 - The Lumo chat window is Proton's own website. It gets none of Mindbench's
   permissions, so the site can't reach your files or the app.
 - Apart from the Lumo chat window, Mindbench itself connects only to GitHub, to look
@@ -352,6 +407,8 @@ it call a tool, so permission prompts and diffs can be seen.
 | `src-tauri/src/claude.rs` | Finds Claude skills and links them into `~/.lumo/skills` |
 | `src-tauri/src/files.rs` | Project files for `@`, reverting a file, opening files, saving an export |
 | `src-tauri/src/search.rs` | Search in Lumo Code's session files |
+| `src-tauri/src/sync.rs` | Sync folder: copy this device's sessions, read other devices' |
+| `src-tauri/src/share.rs` | Settings and keys shared through the sync folder, encrypted |
 | `src/lib/rpc.ts` | JSON-RPC 2.0 over newline-delimited JSON |
 | `src/lib/transcript.ts` | Turns ACP `session/update` into the chat's items |
 | `src/lib/agent.ts` | One connection per folder: sessions, prompts, permissions, options |
@@ -367,6 +424,7 @@ it call a tool, so permission prompts and diffs can be seen.
 | `src/components/AiChain.vue` | The list of AIs in Settings |
 | `src/lib/changes.ts` | Files changed in a session, for the changes panel |
 | `src/lib/exportMd.ts` | A conversation as Markdown |
+| `src/lib/sync.ts` | Conversations on other devices, through a synced folder |
 | `src/lib/notify.ts` | Desktop notifications |
 | `src/lib/shortcuts.ts` | Keyboard shortcuts |
 | `src/lib/bridge.ts` | Tauri calls, or the dev bridge in a browser |

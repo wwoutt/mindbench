@@ -8,9 +8,10 @@
 //   GET  /events              -> server-sent events agent://line, agent://stderr, agent://exit
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
 import http from "node:http";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 
@@ -20,6 +21,47 @@ const lumoHome = process.env.LUMO_HOME ?? path.join(home, ".lumo");
 const agents = new Map();
 const clients = new Set();
 let generation = 0;
+
+// Sync folder (mirrors src-tauri/src/sync.rs).
+const cleanDevice = (n) =>
+  String(n ?? "").replace(/[^\p{L}\p{N} ._-]/gu, "").slice(0, 40).trim().replace(/^\.+|\.+$/g, "").trim() || "computer";
+const isSessionFile = (n) => n.endsWith(".jsonl") && !n.includes(".sync-conflict-") && !n.startsWith(".syncthing.");
+function syncRoot(dir) {
+  const d = String(dir ?? "").trim();
+  if (!path.isAbsolute(d)) throw "sync-not-absolute";
+  if (!existsSync(d)) throw "sync-missing";
+  const root = realpathSync(d);
+  const lh = existsSync(lumoHome) ? realpathSync(lumoHome) : lumoHome;
+  const within = (a, b) => a === b || a.startsWith(b + path.sep);
+  if (within(root, lh) || within(lh, root)) throw "sync-overlaps-lumo";
+  return root;
+}
+const subdirs = (d) => (existsSync(d) ? readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : []);
+// Shared settings (mirrors src-tauri/src/share.rs, but with scrypt and a 12-byte
+// nonce: Node has no Argon2id or XChaCha20. Files from the dev bridge are dev-only.)
+let devPass = null;
+let lastShared = null;
+const shareFile = (root) => path.join(root, "mindbench-settings.enc");
+function devSeal(pass, plain, from, ts) {
+  const salt = randomBytes(16), nonce = randomBytes(12);
+  const c = createCipheriv("chacha20-poly1305", scryptSync(pass, salt, 32), nonce, { authTagLength: 16 });
+  c.setAAD(Buffer.from(`mindbench-settings:1:${from}:${ts}`));
+  const data = Buffer.concat([c.update(plain), c.final(), c.getAuthTag()]);
+  return { v: 1, kdf: "scrypt-dev", m: 0, t: 0, p: 0, salt: salt.toString("hex"), nonce: nonce.toString("hex"), data: data.toString("hex"), from, ts };
+}
+function devOpen(pass, e) {
+  if (e.kdf !== "scrypt-dev") throw "sync-bad-file";
+  const data = Buffer.from(e.data, "hex");
+  const d = createDecipheriv("chacha20-poly1305", scryptSync(pass, Buffer.from(e.salt, "hex"), 32), Buffer.from(e.nonce, "hex"), { authTagLength: 16 });
+  d.setAAD(Buffer.from(`mindbench-settings:${e.v}:${e.from}:${e.ts}`));
+  d.setAuthTag(data.subarray(-16));
+  try {
+    return Buffer.concat([d.update(data.subarray(0, -16)), d.final()]);
+  } catch {
+    throw "sync-wrong-passphrase";
+  }
+}
+const firstLine = (f) => JSON.parse(readFileSync(f, "utf8").split("\n")[0]);
 
 function emit(event, payload) {
   const data = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
@@ -397,6 +439,111 @@ const commands = {
   },
   open_path: () => null, // the browser page can't open local files
   save_text_file: () => null, // the page downloads the file itself
+  device_name: () => cleanDevice(hostname().split(".")[0]),
+  share_passphrase_set: ({ passphrase }) => {
+    if (passphrase && [...passphrase].length < 10) throw "sync-passphrase-short";
+    devPass = passphrase || null;
+    lastShared = null;
+    return null;
+  },
+  share_passphrase_has: () => !!devPass,
+  share_sync: ({ dir, device, settings, since }) => {
+    const root = syncRoot(dir);
+    if (!devPass) throw "sync-no-passphrase";
+    const me = cleanDevice(device);
+    const out = { settings: null, from: null, ts: 0, wrote: false };
+    const canon = (v) => JSON.stringify(v, (_, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort()) : x));
+    if (existsSync(shareFile(root))) {
+      let env;
+      try { env = JSON.parse(readFileSync(shareFile(root), "utf8")); } catch { throw "sync-bad-file"; }
+      Object.assign(out, { from: env.from, ts: env.ts });
+      if (env.from !== me && env.ts > since) {
+        const b = JSON.parse(devOpen(devPass, env).toString("utf8"));
+        for (const [p, k] of Object.entries(b.keys ?? {})) if (KEY_VARS[p]) devKeys.set(p, k);
+        lastShared = canon(b);
+        out.settings = b.settings;
+        return out;
+      }
+    }
+    const keys = Object.fromEntries(Object.keys(KEY_VARS).filter((p) => devKeys.has(p)).map((p) => [p, devKeys.get(p)]));
+    const b = { settings, keys };
+    if (canon(b) !== lastShared) {
+      const ts = Math.max(Date.now(), out.ts + 1);
+      const tmp = path.join(root, ".syncthing.mindbench-settings.enc.tmp");
+      writeFileSync(tmp, JSON.stringify(devSeal(devPass, Buffer.from(JSON.stringify(b)), me, ts)));
+      renameSync(tmp, shareFile(root));
+      lastShared = canon(b);
+      Object.assign(out, { from: me, ts, wrote: true });
+    }
+    return out;
+  },
+  sync_push: ({ dir, device, skipCwd }) => {
+    const root = syncRoot(dir);
+    const sessions = path.join(lumoHome, "sessions");
+    const mine = path.join(root, cleanDevice(device));
+    const out = { copied: 0, total: 0 };
+    for (const d of subdirs(sessions)) {
+      for (const f of readdirSync(path.join(sessions, d)).filter(isSessionFile)) {
+        const src = path.join(sessions, d, f);
+        const dst = path.join(mine, d, f);
+        if (existsSync(dst)) {
+          const a = statSync(src), b = statSync(dst);
+          if (a.size === b.size && a.mtimeMs <= b.mtimeMs) { out.total++; continue; }
+        }
+        const cwd = firstLine(src).body?.cwd;
+        if (!cwd || cwd === skipCwd) continue;
+        mkdirSync(path.dirname(dst), { recursive: true });
+        const tmp = path.join(path.dirname(dst), `.syncthing.${f}.tmp`);
+        copyFileSync(src, tmp);
+        renameSync(tmp, dst);
+        out.copied++, out.total++;
+      }
+    }
+    return out;
+  },
+  sync_list: ({ dir, device }) => {
+    const root = syncRoot(dir);
+    const mine = cleanDevice(device);
+    const out = [];
+    for (const dev of subdirs(root).filter((n) => n !== mine && !n.startsWith("."))) {
+      for (const d of subdirs(path.join(root, dev))) {
+        for (const f of readdirSync(path.join(root, dev, d)).filter(isSessionFile)) {
+          try {
+            const lines = readFileSync(path.join(root, dev, d, f), "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
+            const body = lines[0]?.body ?? {};
+            if (!body.cwd || !body.session_id) continue;
+            const user = lines.find((l) => l.kind === "user" && l.body?.text?.trim());
+            const title = user ? user.body.text.split(/\s+/).join(" ").trim() : "";
+            out.push({
+              device: dev, cwd: body.cwd, sessionId: body.session_id,
+              title: title.length > 80 ? [...title].slice(0, 80).join("") + "…" : title,
+              ts: Math.max(...lines.map((l) => l.ts ?? 0)), path: `${dev}/${d}/${f}`,
+            });
+          } catch {}
+        }
+      }
+    }
+    return out.sort((a, b) => b.ts - a.ts).slice(0, 500);
+  },
+  sync_read: ({ dir, path: rel }) => {
+    const root = syncRoot(dir);
+    const parts = String(rel ?? "").split("/");
+    if (path.isAbsolute(rel) || parts.some((p) => !p || p === "." || p === "..") || !isSessionFile(parts.at(-1))) throw "bad-path";
+    const file = realpathSync(path.join(root, ...parts));
+    if (!file.startsWith(root + path.sep)) throw "bad-path";
+    const out = [];
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      let v;
+      try { v = JSON.parse(line); } catch { continue; }
+      const b = v.body ?? {};
+      if (v.kind === "user" || v.kind === "assistant")
+        out.push({ kind: v.kind, text: b.text ?? "", tools: (b.tool_calls ?? []).map((c) => c.name).filter(Boolean), error: false, ts: v.ts ?? 0 });
+      else if (v.kind === "tool_result")
+        out.push({ kind: "tool", text: [b.title, b.summary].filter(Boolean).join(" · "), tools: [b.name ?? ""], error: !!b.is_error, ts: v.ts ?? 0 });
+      else if (v.kind === "compaction") out.push({ kind: "compaction", text: "", tools: [], error: false, ts: v.ts ?? 0 });
+    }
+    return out;
+  },
   search_sessions: ({ query, skipCwd }) => {
     const needle = String(query ?? "").trim().toLowerCase();
     if (needle.length < 2) return [];

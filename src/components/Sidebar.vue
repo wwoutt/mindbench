@@ -3,7 +3,7 @@
 import { agents } from "../lib/agent";
 import { ago, t } from "../lib/i18n";
 import { keysOf } from "../lib/shortcuts";
-import { projects } from "../lib/settings";
+import { projects, settings } from "../lib/settings";
 import UsageCard from "./UsageCard.vue";
 import UpdateBanner from "./UpdateBanner.vue";
 
@@ -14,7 +14,7 @@ const emit = defineEmits<{
   addProject: [];
   removeProject: [cwd: string];
   selectProject: [cwd: string];
-  view: [name: "extensions" | "settings" | "usage" | "search"];
+  view: [name: "extensions" | "settings" | "usage" | "search" | "devices"];
   palette: [];
   area: [area: "chat" | "code"];
   lumoChat: [];
@@ -106,6 +106,9 @@ function folderName(p: string) {
     <div class="side-bottom">
       <button class="side-link" :class="{ on: view === 'search' }" :title="keysOf('search')" @click="emit('view', 'search')">
         ⌕ {{ t("search") }}
+      </button>
+      <button v-if="settings.syncDir" class="side-link" :class="{ on: view === 'devices' }" @click="emit('view', 'devices')">
+        ⇄ {{ t("devicesTitle") }}
       </button>
       <button class="side-link" :title="t('palettePlaceholder')" @click="emit('palette')">
         ⌘ {{ t("palettePlaceholder").replace("…", "") }} <span class="side-keys">{{ keysOf("palette") }}</span>

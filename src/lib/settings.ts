@@ -24,6 +24,10 @@ export interface Settings {
   backups: AiEntry[];
   /** Switch to the next AI by itself; off: show a button instead. */
   autoSwitch: boolean;
+  /** Folder the user syncs between devices (Syncthing, Nextcloud…); "" = off. */
+  syncDir: string;
+  /** This device's folder name in the sync folder. */
+  deviceName: string;
 }
 
 export const PROVIDERS = ["", "lumo", "anthropic", "openai", "openrouter", "ollama", "lmstudio", "mock"];
@@ -43,6 +47,8 @@ const defaults: Settings = {
   notify: true,
   backups: [],
   autoSwitch: true,
+  syncDir: "",
+  deviceName: "",
 };
 
 function load<T>(key: string, fallback: T): T {

@@ -9,6 +9,8 @@ all compatible with the GPL v3. Their license texts ship with the packages
 | [Tauri](https://tauri.app) (`tauri`, `@tauri-apps/*`, dialog, opener, updater, process and notification plugins) | Desktop shell | MIT or Apache-2.0 |
 | [keyring](https://github.com/hwchen/keyring-rs) | API keys in the system keyring | MIT or Apache-2.0 |
 | [rustls](https://github.com/rustls/rustls) | HTTPS for Anthropic's model list | Apache-2.0, ISC or MIT |
+| [argon2](https://github.com/RustCrypto/password-hashes) | Key from the sharing passphrase | MIT or Apache-2.0 |
+| [chacha20poly1305](https://github.com/RustCrypto/AEADs) | Encrypting shared settings and keys | Apache-2.0 or MIT |
 | [@agentclientprotocol/sdk](https://github.com/agentclientprotocol/typescript-sdk) | ACP types | Apache-2.0 |
 | [Vue](https://vuejs.org) | UI | MIT |
 | [marked](https://marked.js.org) | Markdown | MIT |

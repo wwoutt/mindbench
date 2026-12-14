@@ -17,11 +17,13 @@ import { startUpdateChecks } from "./lib/updater";
 import PlanBadge from "./components/PlanBadge.vue";
 import type { SkillInfo } from "./components/Composer.vue";
 import SearchView from "./components/SearchView.vue";
+import DevicesView from "./components/DevicesView.vue";
+import { startSync } from "./lib/sync";
 import CommandPalette, { type Command } from "./components/CommandPalette.vue";
 import { actionFor, keysOf, type Action } from "./lib/shortcuts";
 import { checkForUpdates } from "./lib/updater";
 
-type View = "welcome" | "chat" | "extensions" | "settings" | "usage" | "search";
+type View = "welcome" | "chat" | "extensions" | "settings" | "usage" | "search" | "devices";
 const view = ref<View>("welcome");
 const activeProject = ref<string | null>(projects.list[0] ?? null);
 const area = ref<"chat" | "code">(localStorage.getItem("mindbench.area") === "chat" ? "chat" : "code");
@@ -161,6 +163,7 @@ const commands = computed<Command[]>(() => {
     { id: "lumo-chat", label: t("openLumoChat"), run: () => void openLumoChat() },
     { id: "add", label: t("addProject"), run: () => void addProject() },
     { id: "usage", label: t("usageTitle"), run: () => (view.value = "usage") },
+    { id: "devices", label: t("devicesTitle"), run: () => (view.value = settings.syncDir ? "devices" : "settings") },
     { id: "extensions", label: t("extensions"), run: () => (view.value = "extensions") },
     { id: "settings", label: t("settings"), keys: keysOf("settings"), run: () => (view.value = "settings") },
     { id: "updates", label: t("cmdUpdates"), run: () => ((view.value = "settings"), void checkForUpdates()) },
@@ -208,7 +211,10 @@ async function retry() {
 
 onMounted(async () => {
   window.addEventListener("keydown", onKey);
-  void call<string>("plan_check_dir").then((d) => (planDir.value = d), () => {});
+  void call<string>("plan_check_dir").then(
+    (d) => startSync((planDir.value = d)),
+    () => startSync(null),
+  );
   startUpdateChecks();
   lumoFound.value = await call<string | null>("lumo_path", { lumo: settings.lumoPath || null });
   if (lumoFound.value) startUsagePolling();
@@ -247,6 +253,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
       <ChatView v-if="view === 'chat' && session && agent" ref="chatView" :agent="agent" :session="session" :skills="area === 'chat' ? [] : skills" :chat="area === 'chat'" @open-usage="view = 'usage'" />
       <SettingsView v-else-if="view === 'settings'" />
       <SearchView v-else-if="view === 'search'" :chat-cwd="chatCwd" :skip-cwd="planDir" @open="openFound" />
+      <DevicesView v-else-if="view === 'devices'" :chat-cwd="chatCwd" @settings="view = 'settings'" />
       <UsageView v-else-if="view === 'usage'" @local-model="view = 'settings'" />
       <ExtensionsView v-else-if="view === 'extensions'" :project="activeProject" :skills="skills" @skills-changed="loadSkills" />
       <section v-else-if="area === 'chat'" class="welcome">

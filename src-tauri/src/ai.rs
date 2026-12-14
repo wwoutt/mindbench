@@ -21,7 +21,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::process::Stdio;
 
-const SERVICE: &str = "io.github.wwoutt.mindbench";
+pub(crate) const SERVICE: &str = "io.github.wwoutt.mindbench";
 
 /// The environment variable Lumo Code reads this provider's key from.
 pub fn key_var(provider: &str) -> Option<&'static str> {
@@ -33,13 +33,23 @@ pub fn key_var(provider: &str) -> Option<&'static str> {
     }
 }
 
+/// The providers whose key Mindbench can keep.
+pub(crate) const KEY_PROVIDERS: [&str; 3] = ["anthropic", "openai", "openrouter"];
+
+/// Stores a key in the system keyring, without checking it.
+pub(crate) fn store_key(provider: &str, key: &str) -> Result<(), String> {
+    key_var(provider).ok_or("no-key-for-provider")?;
+    let (p, k) = (provider.to_string(), key.to_string());
+    off_thread(move || keyring::Entry::new(SERVICE, &p).and_then(|e| e.set_password(&k))).map_err(|e| e.to_string())
+}
+
 /// Runs `f` on a thread of its own: the keyring's D-Bus client brings its own
 /// runtime, which mustn't start inside Tauri's.
-fn off_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+pub(crate) fn off_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::spawn(f).join().expect("keyring thread")
 }
 
-fn stored_key(provider: &str) -> Option<String> {
+pub(crate) fn stored_key(provider: &str) -> Option<String> {
     key_var(provider)?;
     let p = provider.to_string();
     off_thread(move || keyring::Entry::new(SERVICE, &p).ok()?.get_password().ok())

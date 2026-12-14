@@ -19,6 +19,8 @@ mod claude;
 mod files;
 mod local;
 mod search;
+mod share;
+mod sync;
 mod usage;
 
 struct AgentProc {
@@ -402,6 +404,13 @@ pub fn run() {
             files::open_path,
             files::save_text_file,
             search::search_sessions,
+            sync::device_name,
+            sync::sync_push,
+            sync::sync_list,
+            sync::sync_read,
+            share::share_passphrase_set,
+            share::share_passphrase_has,
+            share::share_sync,
             usage::lumo_config,
             usage::usage_records,
             usage::plan_check_dir,

@@ -10,6 +10,7 @@ import { openExternal } from "../lib/bridge";
 import Markdown from "./Markdown.vue";
 import LocalModels from "./LocalModels.vue";
 import AiChain from "./AiChain.vue";
+import SyncCard from "./SyncCard.vue";
 import { keyLabel, SHORTCUTS } from "../lib/shortcuts";
 import { refreshUsage } from "../lib/usage";
 
@@ -49,6 +50,8 @@ onMounted(check);
       <label class="check"><input v-model="settings.fullReplies" type="checkbox" /> {{ t("fullReplies") }}</label>
       <label class="check"><input v-model="settings.notify" type="checkbox" @change="saveSettings()" /> {{ t("notify") }}</label>
     </div>
+
+    <SyncCard />
 
     <div class="card">
       <label class="field">

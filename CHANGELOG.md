@@ -3,6 +3,18 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
+## 0.4.0
+
+- New: conversations on other devices. Choose a folder you sync yourself (Syncthing,
+  Nextcloud, a network share) in Settings; Mindbench copies this computer's
+  conversations there every minute and shows your other devices' conversations to
+  read under **Other devices** in the sidebar. Conversations go there as they are;
+  keys only encrypted, when you switch on sharing (below).
+- New: share settings and API keys between your devices, so you set them up once.
+  With a passphrase (the same on each device), Mindbench puts your AIs, options and
+  keys into the sync folder, encrypted (Argon2id and XChaCha20-Poly1305). The
+  passphrase stays in each device's keyring. Lumo Code's Proton sign-in is not shared.
+
 ## 0.3.2
 
 - Fixed: Claude (Anthropic) showed "HTTP 400: anthropic-version: header is required"
