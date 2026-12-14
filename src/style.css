@@ -464,3 +464,9 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); 
 .remote-tool.bad { color: var(--bad); }
 .share-head { font-size: 14px; margin: 18px 0 6px; padding-top: 14px; border-top: 1px solid var(--line); }
 .share-form { display: flex; flex-direction: column; gap: 6px; }
+.elsewhere-mark { color: var(--muted); font-size: 11px; flex: none; }
+.elsewhere-mark.busy { color: var(--accent); animation: pulse 1.2s infinite; }
+.msg.notice.elsewhere { margin: 0 0 8px; }
+.row.spread { justify-content: space-between; align-items: flex-start; gap: 12px; }
+.link-like { background: none; border: 0; padding: 0; text-align: left; color: inherit; cursor: pointer; flex: 1; font: inherit; }
+.push-right { margin-left: auto; }

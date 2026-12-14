@@ -1,55 +1,75 @@
 <!-- Mindbench. Copyright (C) 2026 wwoutt. GPL-3.0-or-later. -->
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import { pickFolder } from "../lib/bridge";
 import { ago, t } from "../lib/i18n";
-import { listRemotes, readRemote, type Remote, type Step } from "../lib/sync";
+import { settings } from "../lib/settings";
+import { deleteFork, linkProject, readFork, readRemote, sync, type Fork, type Remote, type Step } from "../lib/sync";
 import Markdown from "./Markdown.vue";
 
-const props = defineProps<{ chatCwd: string | null }>();
-const emit = defineEmits<{ settings: [] }>();
+const props = defineProps<{ openId?: string | null }>();
+const emit = defineEmits<{ settings: []; open: [cwd: string, sessionId: string]; shown: [] }>();
 
-const remotes = ref<Remote[]>([]);
-const loading = ref(true);
-const error = ref("");
-const open = ref<Remote | null>(null);
+/** What is being read; `remote` when it can be continued after linking its project. */
+const open = ref<{ title: string; from: string; remote?: Remote } | null>(null);
 const steps = ref<Step[]>([]);
+const error = ref("");
+const linking = ref("");
 
-/** The conversations per device, devices with the newest conversation first. */
-const byDevice = computed(() => {
+/** Conversations per project, the project with the newest conversation first. */
+const byProject = computed(() => {
   const map = new Map<string, Remote[]>();
-  for (const r of remotes.value) map.set(r.device, [...(map.get(r.device) ?? []), r]);
+  for (const r of [...sync.unmapped].sort((a, b) => b.ts - a.ts)) map.set(r.project, [...(map.get(r.project) ?? []), r]);
   return [...map.entries()];
 });
 
-/** The project folder's name, or "Chat" for Mindbench's chat folder (its path differs per device). */
-function place(cwd: string): string {
-  if (cwd === props.chatCwd || /mindbench[^\\/]*[\\/]chats$/i.test(cwd)) return "Chat";
-  return cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
+/** Where the project is recognised by: its git remote or its folder name. */
+function known(project: string): string {
+  if (project.startsWith("git:")) return t("devicesByGit", { remote: project.slice(4) });
+  return t("devicesByFolder", { name: project.replace(/^dir:/, "") });
 }
 
-async function load() {
-  loading.value = true;
+async function link(project: string, list: Remote[]) {
+  const dir = await pickFolder();
+  if (!dir) return;
+  linking.value = project;
   error.value = "";
   try {
-    remotes.value = await listRemotes();
+    await linkProject(project, dir);
+    emit("open", dir, list[0].sessionId); // the newest one, now in that project
   } catch (e) {
     error.value = String(e);
   } finally {
-    loading.value = false;
+    linking.value = "";
   }
 }
 
-async function show(r: Remote) {
-  open.value = r;
+async function show(title: string, from: string, read: () => Promise<Step[]>, remote?: Remote) {
+  open.value = { title, from, remote };
   steps.value = [];
+  error.value = "";
   try {
-    steps.value = await readRemote(r.path);
+    steps.value = await read();
   } catch (e) {
     error.value = String(e);
   }
 }
 
-onMounted(load);
+function showRemote(r: Remote) {
+  void show(r.title || r.sessionId.slice(0, 8), t("devicesReadOnly", { device: r.device }), () => readRemote(r.id), r);
+}
+
+// Opened from search: show that conversation at once.
+onMounted(() => {
+  const r = props.openId ? sync.unmapped.find((x) => x.id === props.openId) : undefined;
+  if (r) showRemote(r);
+  emit("shown");
+});
+
+async function removeFork(f: Fork) {
+  if (!confirm(t("devicesForkDeleteAsk"))) return;
+  await deleteFork(f.file).catch((e) => (error.value = String(e)));
+}
 </script>
 
 <template>
@@ -57,9 +77,12 @@ onMounted(load);
     <div class="page-head">
       <button class="btn" @click="open = null">← {{ t("devicesBack") }}</button>
       <div>
-        <div class="li-title">{{ open.title || open.sessionId.slice(0, 8) }}</div>
-        <div class="li-desc">{{ t("devicesReadOnly", { device: open.device }) }} · <span class="tag">{{ place(open.cwd) }}</span></div>
+        <div class="li-title">{{ open.title }}</div>
+        <div class="li-desc">{{ open.from }}</div>
       </div>
+      <button v-if="open.remote" class="btn primary push-right" :disabled="linking === open.remote.project" @click="link(open.remote.project, [open.remote])">
+        {{ t("devicesLinkToContinue") }}
+      </button>
     </div>
     <p v-if="error" class="bad small">{{ error }}</p>
     <div class="transcript-inner remote">
@@ -79,24 +102,51 @@ onMounted(load);
   <section v-else class="page">
     <div class="page-head">
       <h1>{{ t("devicesTitle") }}</h1>
-      <button class="btn" :disabled="loading" @click="load">↻</button>
     </div>
     <p class="hint">{{ t("devicesIntro") }}</p>
     <p v-if="error" class="bad small">{{ error }}</p>
-    <p v-if="loading" class="muted"><span class="dots" /></p>
-    <div v-else-if="!remotes.length" class="card">
-      <p class="muted">{{ t("devicesNone") }}</p>
+    <div v-if="!settings.syncDir || !sync.sharing" class="card">
+      <p class="muted">{{ t("devicesOff") }}</p>
       <button class="link-btn small" @click="emit('settings')">{{ t("syncTitle") }} →</button>
     </div>
-    <div v-for="[device, list] in byDevice" :key="device" class="device-group">
-      <h2>🖥 {{ device }}</h2>
+    <div v-else-if="!byProject.length && !sync.forks.length" class="card">
+      <p class="muted">{{ t("devicesNone") }}</p>
+    </div>
+
+    <div v-for="[project, list] in byProject" :key="project" class="device-group">
+      <div class="row spread">
+        <div>
+          <h2>{{ list[0].name }}</h2>
+          <div class="li-desc">{{ known(project) }}</div>
+        </div>
+        <button class="btn primary" :disabled="linking === project" @click="link(project, list)">{{ t("devicesLink") }}</button>
+      </div>
       <div class="list">
-        <button v-for="r in list" :key="r.path" class="list-item hit" @click="show(r)">
+        <button
+          v-for="r in list"
+          :key="r.id"
+          class="list-item hit"
+          @click="showRemote(r)"
+        >
           <div class="hit-text">
             <div class="li-title">{{ r.title || r.sessionId.slice(0, 8) }}</div>
-            <div class="li-desc"><span class="tag">{{ place(r.cwd) }}</span> {{ ago(new Date(r.ts).toISOString()) }}</div>
+            <div class="li-desc">🖥 {{ r.device }} · {{ ago(new Date(r.ts).toISOString()) }}</div>
           </div>
         </button>
+      </div>
+    </div>
+
+    <div v-if="sync.forks.length" class="device-group">
+      <h2>{{ t("devicesForks") }}</h2>
+      <p class="hint">{{ t("devicesForksIntro") }}</p>
+      <div class="list">
+        <div v-for="f in sync.forks" :key="f.file" class="list-item hit">
+          <button class="hit-text link-like" @click="show(f.title || f.file, t('devicesForkFrom', { time: ago(new Date(f.ts).toISOString()) }), () => readFork(f.file))">
+            <div class="li-title">{{ f.title || f.file }}</div>
+            <div class="li-desc">{{ t("devicesForkFrom", { time: ago(new Date(f.ts).toISOString()) }) }}</div>
+          </button>
+          <button class="icon-btn quiet" :title="t('devicesForkDelete')" @click="removeFork(f)">×</button>
+        </div>
       </div>
     </div>
   </section>

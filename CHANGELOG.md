@@ -3,26 +3,45 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
-## 0.4.1
+## 0.5.0
 
-- New: conversations on other devices. Choose a folder you sync yourself (Syncthing,
-  Nextcloud, a network share) in Settings; Mindbench copies this computer's
-  conversations there every minute and shows your other devices' conversations to
-  read under **Other devices** in the sidebar. Conversations go there as they are;
-  keys only encrypted, when you switch on sharing (below). Each device gets its own
-  name, with four random characters, since many computers share a default name.
-- New: share settings and API keys between your devices, so you set them up once.
-  With a passphrase (the same on each device), Mindbench puts your AIs, options and
-  keys into the sync folder, encrypted (Argon2id and XChaCha20-Poly1305). The
-  passphrase stays in each device's keyring. Lumo Code's Proton sign-in is not shared.
+- New: carry on on any device, through a folder you sync yourself (Syncthing, Nextcloud,
+  a NAS); choose it under **Settings > Other devices**. A conversation started on one
+  device continues on the others: the same conversation, not a copy, a few seconds after
+  the last turn. Conversations from your other devices are simply in your list, with
+  their project
+  (⇄ shows where one was last used). Projects match by git remote or folder name; others
+  can be linked to a folder under **Other devices**.
+- While a turn runs on one device, the others show **Busy on …** and wait. If two devices
+  went on at once, the newest turn wins and the other version is kept to read, under
+  **Other devices > Forks**.
+- Everything in the sync folder is encrypted with your passphrase, conversations
+  included, down to titles, project names and file names; the folder can safely go into
+  a cloud backup. If you tried a 0.4 test build: update all your devices, since 0.4 can't
+  read the new format; each device removes its old plain copies by itself.
+- Search finds conversations from all your devices, also in projects not linked on this
+  one yet. Open such a result to read it, and link its project to carry on.
+- Today's and this week's usage now include turns made on your other devices.
+- Tip: in Syncthing, set the folder's **fsWatcherDelayS** to 1 for switching within
+  seconds (see the README).
+- New: share settings and API keys between your devices, so you set them up once. With
+  the same passphrase on each device, Mindbench puts your AIs, options and keys into the
+  sync folder, encrypted (Argon2id and XChaCha20-Poly1305). The passphrase stays in each
+  device's keyring. Lumo Code's Proton sign-in is not shared.
+- Each device gets its own name, with four random characters, since many computers
+  share a default name.
 - Security: images in replies are no longer loaded from the internet. A reply could
   otherwise send data out through an image address, for example after Lumo read a
   booby-trapped file.
 - Security (Windows): "Open" in the changes panel now shows scripts such as `.js`,
   `.wsf`, `.hta` and `.reg` in their folder instead of opening them, because Windows
   would run them.
-- For developers: the dev bridge only answers the dev UI, so other websites can't
-  make it run programs.
+- For developers: the dev bridge only answers the dev UI, so other websites can't make
+  it run programs.
+
+## 0.4.1
+
+Not released on its own: its changes are in 0.5.0.
 
 ## 0.4.0
 

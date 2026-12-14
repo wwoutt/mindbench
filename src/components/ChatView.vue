@@ -13,6 +13,7 @@ import { exportFileName, toMarkdown } from "../lib/exportMd";
 import { saveTextFile } from "../lib/bridge";
 import { aiLabel } from "../lib/fallback";
 import { aiChain, settings } from "../lib/settings";
+import { sync } from "../lib/sync";
 
 const props = defineProps<{ agent: AgentConnection; session: SessionView; skills: SkillInfo[]; chat?: boolean }>();
 const emit = defineEmits<{ openUsage: [] }>();
@@ -51,6 +52,27 @@ onMounted(() => {
   toBottom();
   composer.value?.focus();
 });
+
+/** Another device works on this conversation now. */
+const elsewhere = computed(() => sync.remoteBusy[props.session.id] ?? null);
+const lastOn = computed(() => sync.lastOn[props.session.id] ?? null);
+
+// A turn arrived from another device: show it (Lumo Code reads the file again).
+// Not while that device is still at it: loading in another folder makes Lumo
+// Code write a line, which would split the conversation mid-turn.
+let reloading = false;
+watch(
+  () => [sync.changedAt[props.session.id], elsewhere.value],
+  async () => {
+    if (props.session.busy || props.session.loaded || elsewhere.value || reloading) return;
+    reloading = true;
+    try {
+      await props.agent.loadSession(props.session.id);
+    } finally {
+      reloading = false;
+    }
+  },
+);
 
 function errorText(text: string) {
   return text.startsWith("stopReason_") ? t(text as Key) : text;
@@ -111,6 +133,7 @@ async function send(text: string, attachments: Attachment[], mentions: string[])
       <div class="chat-head-text">
         <div class="chat-title">{{ title }}</div>
         <div v-if="!chat" class="chat-path">{{ session.cwd }}</div>
+        <div v-if="lastOn && !elsewhere" class="chat-path">⇄ {{ t("syncLastOn", { device: lastOn }) }}</div>
       </div>
       <span v-if="saved" class="ok small">{{ saved }}</span>
       <label v-if="chain.length > 1" class="ai-pick" :title="t('aiInUse')">
@@ -173,9 +196,11 @@ async function send(text: string, attachments: Attachment[], mentions: string[])
           </li>
         </ul>
       </details>
+      <div v-if="elsewhere" class="msg notice warning elsewhere"><span class="dots" /> {{ t("syncBusyHere", { device: elsewhere }) }}</div>
       <Composer
         ref="composer"
         :busy="session.busy"
+        :blocked="!!elsewhere"
         :commands="state.commands"
         :skills="skills"
         :config-options="state.configOptions"

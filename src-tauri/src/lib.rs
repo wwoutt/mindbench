@@ -22,6 +22,7 @@ mod search;
 mod share;
 mod sync;
 mod usage;
+pub mod vault;
 
 struct AgentProc {
     child: Child,
@@ -69,7 +70,7 @@ fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn lumo_home() -> Option<PathBuf> {
+pub(crate) fn lumo_home() -> Option<PathBuf> {
     std::env::var_os("LUMO_HOME")
         .map(PathBuf::from)
         .or_else(|| home_dir().map(|h| h.join(".lumo")))
@@ -405,9 +406,12 @@ pub fn run() {
             files::save_text_file,
             search::search_sessions,
             sync::device_name,
-            sync::sync_push,
-            sync::sync_list,
-            sync::sync_read,
+            vault::vault_tick,
+            vault::vault_busy,
+            vault::vault_read,
+            vault::vault_search,
+            vault::vault_fork_read,
+            vault::vault_fork_delete,
             share::share_passphrase_set,
             share::share_passphrase_has,
             share::share_sync,

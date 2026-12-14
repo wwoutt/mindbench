@@ -4,7 +4,7 @@ import { computed, onMounted, ref } from "vue";
 import { pickFolder } from "../lib/bridge";
 import { lang, t, type Key } from "../lib/i18n";
 import { saveSettings, settings } from "../lib/settings";
-import { deviceName, pushNow, setPassphrase, sync } from "../lib/sync";
+import { deviceName, setPassphrase, sync, syncNow } from "../lib/sync";
 
 const ERRORS: Record<string, Key> = {
   "sync-missing": "syncMissing",
@@ -14,6 +14,7 @@ const ERRORS: Record<string, Key> = {
   "sync-passphrase-short": "sharePassphraseShort",
   "sync-bad-file": "shareBadFile",
   "sync-no-passphrase": "shareNoPassphrase",
+  "sync-gone": "syncGone",
 };
 const explain = (code: string) => (ERRORS[code] ? t(ERRORS[code]) : code);
 const error = computed(() => (sync.error ? explain(sync.error) : ""));
@@ -51,7 +52,7 @@ async function choose() {
 function changed() {
   saveSettings();
   sync.error = "";
-  void pushNow();
+  void syncNow();
 }
 
 function stop() {
@@ -61,7 +62,7 @@ function stop() {
   sync.error = "";
 }
 
-const clock = (ms: number) => new Date(ms).toLocaleTimeString(lang.value, { hour: "2-digit", minute: "2-digit" });
+const clock = (ms: number) => new Date(ms).toLocaleTimeString(lang.value, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 onMounted(() => void deviceName());
 </script>
@@ -83,12 +84,15 @@ onMounted(() => void deviceName());
     </label>
     <p class="hint">{{ t("syncDeviceHint") }}</p>
     <template v-if="settings.syncDir">
-      <p v-if="error" class="bad small">{{ error }}</p>
-      <p v-else-if="sync.last" class="ok small">✓ {{ t("syncDone", { n: sync.total, time: clock(sync.last) }) }}</p>
-      <div class="row">
-        <button class="btn" :disabled="sync.busy" @click="pushNow">{{ sync.busy ? t("checking") : t("syncNow") }}</button>
-        <button class="link-btn small" @click="stop">{{ t("syncStop") }}</button>
-      </div>
+      <template v-if="sync.sharing">
+        <p v-if="error" class="bad small">{{ error }}</p>
+        <p v-else-if="sync.last" class="ok small">✓ {{ t("syncDone", { n: sync.total, time: clock(sync.last) }) }}</p>
+        <div class="row">
+          <button class="btn" :disabled="sync.busy" @click="syncNow">{{ sync.busy ? t("checking") : t("syncNow") }}</button>
+          <button class="link-btn small" @click="stop">{{ t("syncStop") }}</button>
+        </div>
+        <p class="hint">{{ t("syncFastTip") }}</p>
+      </template>
 
       <h3 class="share-head">{{ t("shareTitle") }}</h3>
       <p class="hint">{{ t("shareIntro") }}</p>

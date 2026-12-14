@@ -4,6 +4,7 @@ import { agents } from "../lib/agent";
 import { ago, t } from "../lib/i18n";
 import { keysOf } from "../lib/shortcuts";
 import { projects, settings } from "../lib/settings";
+import { sync } from "../lib/sync";
 import UsageCard from "./UsageCard.vue";
 import UpdateBanner from "./UpdateBanner.vue";
 
@@ -52,6 +53,8 @@ function folderName(p: string) {
             @click="emit('open', chatCwd!, s.sessionId)"
           >
             <span class="session-title">{{ s.title || t("newChat") }}</span>
+            <span v-if="sync.remoteBusy[s.sessionId]" class="elsewhere-mark busy" :title="t('syncBusyHere', { device: sync.remoteBusy[s.sessionId] })">⇄</span>
+            <span v-else-if="sync.lastOn[s.sessionId]" class="elsewhere-mark" :title="t('syncLastOn', { device: sync.lastOn[s.sessionId] })">⇄</span>
             <span class="session-time">{{ ago(s.updatedAt) }}</span>
             <span v-if="agents.get(chatCwd!)?.sessions.get(s.sessionId)?.busy" class="dot busy" />
           </button>
@@ -91,6 +94,8 @@ function folderName(p: string) {
             @click="emit('open', p, s.sessionId)"
           >
             <span class="session-title">{{ s.title || t("newSession") }}</span>
+            <span v-if="sync.remoteBusy[s.sessionId]" class="elsewhere-mark busy" :title="t('syncBusyHere', { device: sync.remoteBusy[s.sessionId] })">⇄</span>
+            <span v-else-if="sync.lastOn[s.sessionId]" class="elsewhere-mark" :title="t('syncLastOn', { device: sync.lastOn[s.sessionId] })">⇄</span>
             <span class="session-time">{{ ago(s.updatedAt) }}</span>
             <span v-if="agents.get(p)?.sessions.get(s.sessionId)?.busy" class="dot busy" />
           </button>
@@ -108,7 +113,7 @@ function folderName(p: string) {
         ⌕ {{ t("search") }}
       </button>
       <button v-if="settings.syncDir" class="side-link" :class="{ on: view === 'devices' }" @click="emit('view', 'devices')">
-        ⇄ {{ t("devicesTitle") }}
+        ⇄ {{ t("devicesTitle") }}<span v-if="sync.unmapped.length + sync.forks.length" class="count">{{ sync.unmapped.length + sync.forks.length }}</span>
       </button>
       <button class="side-link" :title="t('palettePlaceholder')" @click="emit('palette')">
         ⌘ {{ t("palettePlaceholder").replace("…", "") }} <span class="side-keys">{{ keysOf("palette") }}</span>

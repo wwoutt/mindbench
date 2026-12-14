@@ -36,6 +36,8 @@ const lumoFound = ref<string | null>("…");
 const failure = ref("");
 const chatView = ref<InstanceType<typeof ChatView>>();
 const paletteOpen = ref(false);
+/** A conversation from another device to show under Other devices (from search). */
+const remoteId = ref<string | null>(null);
 /** Mindbench's own plan-check sessions are left out of search. */
 const planDir = ref<string | null>(null);
 
@@ -211,14 +213,12 @@ async function retry() {
 
 onMounted(async () => {
   window.addEventListener("keydown", onKey);
-  void call<string>("plan_check_dir").then(
-    (d) => startSync((planDir.value = d)),
-    () => startSync(null),
-  );
   startUpdateChecks();
   lumoFound.value = await call<string | null>("lumo_path", { lumo: settings.lumoPath || null });
   if (lumoFound.value) startUsagePolling();
   chatCwd.value = await chatDir().catch(() => null);
+  planDir.value = await call<string>("plan_check_dir").catch(() => null);
+  startSync(planDir.value, chatCwd.value);
   if (lumoFound.value) await setArea(area.value);
 });
 onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
@@ -252,8 +252,8 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 
       <ChatView v-if="view === 'chat' && session && agent" ref="chatView" :agent="agent" :session="session" :skills="area === 'chat' ? [] : skills" :chat="area === 'chat'" @open-usage="view = 'usage'" />
       <SettingsView v-else-if="view === 'settings'" />
-      <SearchView v-else-if="view === 'search'" :chat-cwd="chatCwd" :skip-cwd="planDir" @open="openFound" />
-      <DevicesView v-else-if="view === 'devices'" :chat-cwd="chatCwd" @settings="view = 'settings'" />
+      <SearchView v-else-if="view === 'search'" :chat-cwd="chatCwd" :skip-cwd="planDir" @open="openFound" @remote="(id) => ((remoteId = id), (view = 'devices'))" />
+      <DevicesView v-else-if="view === 'devices'" :open-id="remoteId" @settings="view = 'settings'" @open="openFound" @shown="remoteId = null" />
       <UsageView v-else-if="view === 'usage'" @local-model="view = 'settings'" />
       <ExtensionsView v-else-if="view === 'extensions'" :project="activeProject" :skills="skills" @skills-changed="loadSkills" />
       <section v-else-if="area === 'chat'" class="welcome">

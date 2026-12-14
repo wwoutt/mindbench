@@ -8,10 +8,10 @@
 //   GET  /events              -> server-sent events agent://line, agent://stderr, agent://exit
 
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
 import http from "node:http";
-import { homedir, hostname } from "node:os";
+import { homedir, hostname, tmpdir } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 
@@ -25,7 +25,6 @@ let generation = 0;
 // Sync folder (mirrors src-tauri/src/sync.rs).
 const cleanDevice = (n) =>
   String(n ?? "").replace(/[^\p{L}\p{N} ._-]/gu, "").slice(0, 40).trim().replace(/^\.+|\.+$/g, "").trim() || "computer";
-const isSessionFile = (n) => n.endsWith(".jsonl") && !n.includes(".sync-conflict-") && !n.startsWith(".syncthing.");
 function syncRoot(dir) {
   const d = String(dir ?? "").trim();
   if (!path.isAbsolute(d)) throw "sync-not-absolute";
@@ -36,7 +35,34 @@ function syncRoot(dir) {
   if (within(root, lh) || within(lh, root)) throw "sync-overlaps-lumo";
   return root;
 }
-const subdirs = (d) => (existsSync(d) ? readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : []);
+// Lumo Code's folder name for a project (mirrors vault.rs).
+const lumoDirName = (cwd) => [...cwd].map((c) => (/[A-Za-z0-9_.-]/.test(c) ? c : "-")).join("").replace(/^-+/, "");
+// The conversation sync runs the real Rust code: src-tauri/examples/vault_cli.rs,
+// built with `cargo build --example vault_cli`, one long-running process.
+const vaultBin = path.join(path.dirname(new URL(import.meta.url).pathname), "..", "src-tauri", "target", "debug", "examples", "vault_cli");
+const vaultState = path.join(tmpdir(), `mindbench-dev-sync-${Buffer.from(lumoHome).toString("hex").slice(-16)}`);
+let vaultProc = null;
+const vaultWaiting = [];
+async function vaultCall({ dir, device, ...req }) {
+  const root = syncRoot(dir);
+  if (!devPass) throw "sync-no-passphrase";
+  if (!vaultProc) {
+    if (!existsSync(vaultBin)) throw "dev bridge: run `cargo build --example vault_cli` in src-tauri first";
+    vaultProc = spawn(vaultBin, [], { stdio: ["pipe", "pipe", "inherit"] });
+    readline.createInterface({ input: vaultProc.stdout }).on("line", (line) => {
+      const r = JSON.parse(line);
+      const w = vaultWaiting.shift();
+      if ("err" in r) w.reject(r.err);
+      else w.resolve(r.ok);
+    });
+    vaultProc.on("exit", () => (vaultProc = null));
+  }
+  const full = { ...req, root, sessions: path.join(lumoHome, "sessions"), state: vaultState, device: cleanDevice(device), pass: devPass };
+  return new Promise((resolve, reject) => {
+    vaultWaiting.push({ resolve, reject });
+    vaultProc.stdin.write(JSON.stringify(full) + "\n");
+  });
+}
 // Shared settings (mirrors src-tauri/src/share.rs, but with scrypt and a 12-byte
 // nonce: Node has no Argon2id or XChaCha20. Files from the dev bridge are dev-only.)
 let devPass = null;
@@ -61,7 +87,6 @@ function devOpen(pass, e) {
     throw "sync-wrong-passphrase";
   }
 }
-const firstLine = (f) => JSON.parse(readFileSync(f, "utf8").split("\n")[0]);
 
 function emit(event, payload) {
   const data = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
@@ -440,8 +465,9 @@ const commands = {
   open_path: () => null, // the browser page can't open local files
   save_text_file: () => null, // the page downloads the file itself
   device_name: () => cleanDevice(hostname().split(".")[0]),
-  share_passphrase_set: ({ passphrase }) => {
+  share_passphrase_set: async ({ passphrase, dir, device }) => {
     if (passphrase && [...passphrase].length < 10) throw "sync-passphrase-short";
+    if (dir && passphrase) await vaultCall({ cmd: "passChanged", dir, device, newPass: passphrase }).catch(() => {});
     devPass = passphrase || null;
     lastShared = null;
     return null;
@@ -477,74 +503,14 @@ const commands = {
     }
     return out;
   },
-  sync_push: ({ dir, device, skipCwd }) => {
-    const root = syncRoot(dir);
-    const sessions = path.join(lumoHome, "sessions");
-    const mine = path.join(root, cleanDevice(device));
-    const out = { copied: 0, total: 0 };
-    for (const d of subdirs(sessions)) {
-      for (const f of readdirSync(path.join(sessions, d)).filter(isSessionFile)) {
-        const src = path.join(sessions, d, f);
-        const dst = path.join(mine, d, f);
-        if (existsSync(dst)) {
-          const a = statSync(src), b = statSync(dst);
-          if (a.size === b.size && a.mtimeMs <= b.mtimeMs) { out.total++; continue; }
-        }
-        const cwd = firstLine(src).body?.cwd;
-        if (!cwd || cwd === skipCwd) continue;
-        mkdirSync(path.dirname(dst), { recursive: true });
-        const tmp = path.join(path.dirname(dst), `.syncthing.${f}.tmp`);
-        copyFileSync(src, tmp);
-        renameSync(tmp, dst);
-        out.copied++, out.total++;
-      }
-    }
-    return out;
-  },
-  sync_list: ({ dir, device }) => {
-    const root = syncRoot(dir);
-    const mine = cleanDevice(device);
-    const out = [];
-    for (const dev of subdirs(root).filter((n) => n !== mine && !n.startsWith("."))) {
-      for (const d of subdirs(path.join(root, dev))) {
-        for (const f of readdirSync(path.join(root, dev, d)).filter(isSessionFile)) {
-          try {
-            const lines = readFileSync(path.join(root, dev, d, f), "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
-            const body = lines[0]?.body ?? {};
-            if (!body.cwd || !body.session_id) continue;
-            const user = lines.find((l) => l.kind === "user" && l.body?.text?.trim());
-            const title = user ? user.body.text.split(/\s+/).join(" ").trim() : "";
-            out.push({
-              device: dev, cwd: body.cwd, sessionId: body.session_id,
-              title: title.length > 80 ? [...title].slice(0, 80).join("") + "…" : title,
-              ts: Math.max(...lines.map((l) => l.ts ?? 0)), path: `${dev}/${d}/${f}`,
-            });
-          } catch {}
-        }
-      }
-    }
-    return out.sort((a, b) => b.ts - a.ts).slice(0, 500);
-  },
-  sync_read: ({ dir, path: rel }) => {
-    const root = syncRoot(dir);
-    const parts = String(rel ?? "").split("/");
-    if (path.isAbsolute(rel) || parts.some((p) => !p || p === "." || p === "..") || !isSessionFile(parts.at(-1))) throw "bad-path";
-    const file = realpathSync(path.join(root, ...parts));
-    if (!file.startsWith(root + path.sep)) throw "bad-path";
-    const out = [];
-    for (const line of readFileSync(file, "utf8").split("\n")) {
-      let v;
-      try { v = JSON.parse(line); } catch { continue; }
-      const b = v.body ?? {};
-      if (v.kind === "user" || v.kind === "assistant")
-        out.push({ kind: v.kind, text: b.text ?? "", tools: (b.tool_calls ?? []).map((c) => c.name).filter(Boolean), error: false, ts: v.ts ?? 0 });
-      else if (v.kind === "tool_result")
-        out.push({ kind: "tool", text: [b.title, b.summary].filter(Boolean).join(" · "), tools: [b.name ?? ""], error: !!b.is_error, ts: v.ts ?? 0 });
-      else if (v.kind === "compaction") out.push({ kind: "compaction", text: "", tools: [], error: false, ts: v.ts ?? 0 });
-    }
-    return out;
-  },
-  search_sessions: ({ query, skipCwd }) => {
+  // Conversations: the real Rust code (src-tauri/src/vault.rs) through its dev CLI.
+  vault_tick: ({ dir, device, args }) => vaultCall({ cmd: "tick", dir, device, args }),
+  vault_busy: ({ dir, device, sessionId, on }) => vaultCall({ cmd: "busy", dir, device, sessionId, on }),
+  vault_read: ({ dir, device, id }) => vaultCall({ cmd: "read", dir, device, id }),
+  vault_search: ({ dir, device, query }) => vaultCall({ cmd: "search", dir, device, query }),
+  vault_fork_read: ({ dir, device, file }) => vaultCall({ cmd: "forkRead", dir, device, file }),
+  vault_fork_delete: ({ dir, device, file }) => vaultCall({ cmd: "forkDelete", dir, device, file }),
+  search_sessions: ({ query, skipCwd, places }) => {
     const needle = String(query ?? "").trim().toLowerCase();
     if (needle.length < 2) return [];
     const root = path.join(lumoHome, "sessions");
@@ -560,7 +526,9 @@ const commands = {
           continue;
         }
         if (!head?.cwd || !head.session_id || head.cwd === skipCwd) continue;
-        const hit = { cwd: head.cwd, sessionId: head.session_id, title: "", snippet: "", role: "", matches: 0, ts: 0 };
+        // From another device: the project here is the one Lumo Code's folder name belongs to.
+        const here = lumoDirName(head.cwd) === d ? head.cwd : (places ?? []).find((p) => lumoDirName(p) === d) ?? head.cwd;
+        const hit = { cwd: here, sessionId: head.session_id, title: "", snippet: "", role: "", matches: 0, ts: 0 };
         for (const line of lines.slice(1)) {
           let v;
           try {

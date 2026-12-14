@@ -55,6 +55,13 @@ interface ExitPayload {
   generation: number;
 }
 
+/** Set by the conversation sync (sync.ts): `before` runs before each turn and
+ *  may refuse it (another device works on the conversation); `after` when it ends. */
+export const turnHooks = {
+  before: async (_s: SessionView): Promise<string | null> => null,
+  after: (_s: SessionView): void => {},
+};
+
 const connections = new Map<string, AgentConnection>();
 let listening: Promise<void> | null = null;
 
@@ -308,6 +315,18 @@ export class AgentConnection {
   /** Sends a message; `extra` are attachments and file links (see attachments.ts),
    *  `shown` how the attachments appear in the transcript. */
   async prompt(s: SessionView, text: string, extra: ContentBlock[] = [], shown: UserAttachment[] = []): Promise<void> {
+    const refused = await turnHooks.before(s);
+    if (refused) return void addNotice(s.state, "warning", refused);
+    try {
+      await this.promptNow(s, text, extra, shown);
+    } finally {
+      turnHooks.after(s);
+    }
+  }
+
+  private async promptNow(s: SessionView, text: string, extra: ContentBlock[], shown: UserAttachment[]): Promise<void> {
+    // After a turn on another device the file has grown: Lumo Code must read it
+    // again first, or it appends to its old copy and breaks the session's chain.
     if (!s.loaded) await this.loadSession(s.id);
     addUserMessage(s.state, text, shown);
     s.busy = true;

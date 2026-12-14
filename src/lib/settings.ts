@@ -26,8 +26,10 @@ export interface Settings {
   autoSwitch: boolean;
   /** Folder the user syncs between devices (Syncthing, Nextcloud…); "" = off. */
   syncDir: string;
-  /** This device's folder name in the sync folder. */
+  /** This device's name, shown on the other devices. */
   deviceName: string;
+  /** Projects from other devices linked to a folder here by hand: project key → folder. */
+  projectLinks: Record<string, string>;
 }
 
 export const PROVIDERS = ["", "lumo", "anthropic", "openai", "openrouter", "ollama", "lmstudio", "mock"];
@@ -49,6 +51,7 @@ const defaults: Settings = {
   autoSwitch: true,
   syncDir: "",
   deviceName: "",
+  projectLinks: {},
 };
 
 function load<T>(key: string, fallback: T): T {

@@ -26,6 +26,8 @@ const props = defineProps<{
   chat?: boolean;
   /** The project folder, for `@` file mentions (none in a chat). */
   cwd?: string | null;
+  /** Sending is off for now, e.g. while another device works on the conversation. */
+  blocked?: boolean;
 }>();
 const emit = defineEmits<{
   send: [text: string, attachments: Attachment[], mentions: string[]];
@@ -132,7 +134,7 @@ function trackCaret() {
 const canSend = computed(() => !!text.value.trim() || attachments.value.length > 0);
 
 function send() {
-  if (!canSend.value || props.busy) return;
+  if (!canSend.value || props.busy || props.blocked) return;
   const v = text.value.trim();
   emit("send", v, attachments.value, mentionsIn(v, new Set(files.value)));
   text.value = "";
@@ -284,7 +286,7 @@ defineExpose({ focus: () => area.value?.focus() });
         </template>
       </div>
       <button v-if="busy" class="btn danger" @click="emit('stop')">■ {{ t("stop") }}</button>
-      <button v-else class="btn primary" :disabled="!canSend" @click="send">{{ t("send") }} ↵</button>
+      <button v-else class="btn primary" :disabled="!canSend || blocked" @click="send">{{ t("send") }} ↵</button>
     </div>
   </div>
 </template>

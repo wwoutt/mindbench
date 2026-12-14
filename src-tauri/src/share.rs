@@ -25,9 +25,9 @@ use std::sync::Mutex;
 const FILE: &str = "mindbench-settings.enc";
 const PASS_USER: &str = "sync-passphrase";
 /// Argon2id cost: 64 MiB, 3 passes. Files may ask for more, within bounds.
-const M_KIB: u32 = 65536;
-const T: u32 = 3;
-const P: u32 = 1;
+pub(crate) const M_KIB: u32 = 65536;
+pub(crate) const T: u32 = 3;
+pub(crate) const P: u32 = 1;
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 struct Envelope {
@@ -50,18 +50,18 @@ struct Bundle {
     keys: BTreeMap<String, String>,
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn unhex(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn unhex(s: &str) -> Option<Vec<u8>> {
     if s.len() % 2 != 0 {
         return None;
     }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
 }
 
-fn derive(pass: &str, salt: &[u8], m: u32, t: u32, p: u32) -> Result<[u8; 32], String> {
+pub(crate) fn derive(pass: &str, salt: &[u8], m: u32, t: u32, p: u32) -> Result<[u8; 32], String> {
     if !(8192..=262_144).contains(&m) || !(1..=10).contains(&t) || !(1..=4).contains(&p) {
         return Err("sync-bad-file".into());
     }
@@ -125,7 +125,7 @@ fn fingerprint(b: &Bundle) -> u64 {
     h.finish()
 }
 
-fn passphrase() -> Result<String, String> {
+pub(crate) fn passphrase() -> Result<String, String> {
     off_thread(|| keyring::Entry::new(SERVICE, PASS_USER).ok()?.get_password().ok())
         .filter(|p| !p.is_empty())
         .ok_or_else(|| "sync-no-passphrase".to_string())
@@ -145,18 +145,21 @@ fn write_envelope(root: &Path, e: &Envelope) -> Result<(), String> {
     std::fs::rename(&tmp, root.join(FILE)).map_err(|e| e.to_string())
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 /// Sets the passphrase in this device's keyring; empty: forget it (stop sharing).
 #[tauri::command]
-pub async fn share_passphrase_set(passphrase: String) -> Result<(), String> {
+pub async fn share_passphrase_set(passphrase: String, dir: Option<String>, device: Option<String>) -> Result<(), String> {
     if !passphrase.is_empty() && passphrase.chars().count() < 10 {
         return Err("sync-passphrase-short".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         *LAST.lock().unwrap() = None;
+        // Conversations: wrap the vault key with the new passphrase, if this device has it.
+        let root = dir.as_deref().and_then(|d| crate::sync::sync_root(d).ok());
+        crate::vault::passphrase_changed(root.as_deref(), &passphrase, &clean_device(device.as_deref().unwrap_or("")))?;
         off_thread(move || {
             let e = keyring::Entry::new(SERVICE, PASS_USER).map_err(|e| e.to_string())?;
             if passphrase.is_empty() {

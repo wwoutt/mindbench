@@ -41,9 +41,10 @@ the agent's plan, usage bars, and screens for skills, plugins and MCP servers.
   with buttons to open it in your editor, show it in its folder, or revert it. A
   revert only happens while the file is still exactly as Lumo left it, so your own
   later edits are never overwritten.
-- **Search all conversations**, in Chat and every project, and open a result.
-- **Conversations on other devices**, through a folder you sync yourself (Syncthing,
-  Nextcloud, a NAS), to read.
+- **Search all conversations**, in Chat and every project, also those from your other
+  devices (including projects not linked here yet), and open a result.
+- **Carry on on any device**: the same conversation, within seconds, through a folder
+  you sync yourself (Syncthing, Nextcloud, a NAS), encrypted with your passphrase.
 - **Notifications** when Lumo finishes a long task (15 seconds or more) or asks for
   permission while you work in another window.
 - **Export a conversation as Markdown**, with messages, tool calls and diffs.
@@ -190,33 +191,63 @@ local model list.
 
 ## Conversations on other devices
 
-Mindbench can show the conversations of your other computers, through a folder you
-sync between them yourself: with [Syncthing](https://syncthing.net/), Nextcloud, a
-network share or a NAS. Mindbench has no server or account of its own.
+Start a conversation on your laptop and carry on on your desktop: the same
+conversation, not a copy, a few seconds after the last turn. Mindbench does this
+through a folder you sync between your devices yourself: with
+[Syncthing](https://syncthing.net/), Nextcloud, a network share or a NAS. Mindbench has
+no server or account of its own, and everything in the folder is encrypted.
 
-1. In **Settings > Conversations on other devices**, choose the synced folder. Use a
-   folder just for this.
+1. In **Settings > Other devices**, choose the synced folder. Use a folder just for this.
 2. Check **This device's name**; it starts as the computer's name with four random
-   characters (many computers share a default name). Each device needs a different name.
-3. Do the same on your other devices, with the same synced folder.
+   characters. The other devices show it where a conversation was last used.
+3. Set a passphrase (at least 10 characters), the same one on each device.
+4. Do the same on your other devices, with the same synced folder.
 
-Every minute Mindbench copies this computer's new and grown conversations into
-`<folder>/<device name>/`. **Other devices** in the sidebar then lists the other
-devices' conversations, which you can read but not continue: carry on on the device
-itself. That way two devices never write to the same file.
+How it works:
 
-Only Lumo Code's session files (`~/.lumo/sessions`) go into the folder, never the rest
-of `~/.lumo` with your keys and sign-in. A conversation holds what was said and done in
-it, including file contents Lumo read, so keep the folder as private as your projects.
-Mindbench refuses a folder inside `~/.lumo` (or one that contains it). Syncthing's
-conflict copies and temporary files are left alone. Clear the folder field to stop.
+- Every two seconds, and right after each turn, Mindbench writes what this device's
+  conversations gained into the folder, and takes in what the other devices' gained.
+  Lumo Code only ever adds to a session file, so only the new part travels: a small
+  encrypted *segment* per turn.
+- Your conversations are in your list as usual, with their project. A conversation last
+  used elsewhere shows ⇄; hover it to see where. Open it and carry on: Lumo Code picks up
+  the same session, with its whole history, on whichever AI you use there.
+- A project is the same project on every device when it has the same git remote
+  (`origin`) or, without one, the same folder name. Projects that match link by
+  themselves. Others show up under **Other devices** in the sidebar, where you can read
+  their conversations and link the project to a folder on this device. Chats (the Chat
+  side) always match.
+- While a turn runs on one device, the others show **Busy on …** and wait; the turn
+  appears as soon as it ends, and then you carry on. If two devices go on in the same
+  conversation at once (for example both offline), the newest turn wins on every device
+  and the other version is kept under **Other devices > Forks**, to read. Nothing is lost.
+- **Search** (Ctrl+Shift+F) finds conversations from every device. Those in a project
+  that isn't linked here yet are decrypted on this device to search them, never written
+  out in plain text; open one to read it, and link its project to carry on.
+- Only the conversation travels, not your project's files: keep those in sync with git
+  (or Syncthing) yourself.
+
+For switching within seconds, turn on **Watch for Changes** for the folder in Syncthing
+and set **fsWatcherDelayS** (folder, Advanced) to 1, on every device and on the NAS. By
+default Syncthing waits 10 seconds before it sends a change.
+
+Encryption: the folder holds `mindbench-vault.json` (a random vault key, wrapped with a
+key from your passphrase through Argon2id, 64 MiB, 3 passes) and
+`mindbench-conversations/<id>/<segment>.seg` files, each sealed with XChaCha20-Poly1305
+under the vault key. Folder names are keyed hashes of the session ids, so the
+conversation files show no titles, project names, paths, device names or session ids.
+(The settings file next to them shows which device wrote it last; see below.) Changing the
+passphrase only rewraps the vault key. Mindbench refuses a folder inside `~/.lumo` (or
+one that contains it). Clear the folder field to stop.
+
+Mindbench 0.4 put plain copies in `<folder>/<device name>/`; each device removes its own
+once it runs 0.5. Update all devices: 0.4 can't read the new format.
 
 ### Sharing settings and keys
 
-With a sync folder set, you can also share your settings and API keys, so you set
-them up on one device only. Choose a passphrase under **Share settings and keys**, and
-the same passphrase on your other devices. To change it, change it on one device and
-then enter the new one on the others.
+The passphrase also shares your settings and API keys, so you set them up on one
+device only. To change the passphrase, change it on one device and then enter the new
+one on the others.
 
 - Shared: the AIs (main AI, backup AIs, models), switching by itself, the options, the
   notifications and updates switches, the usage budgets, and the API keys Mindbench
@@ -226,8 +257,8 @@ then enter the new one on the others.
   language.
 - Everything goes into one file, `mindbench-settings.enc` in the sync folder,
   encrypted with XChaCha20-Poly1305. The key comes from your passphrase through
-  Argon2id (64 MiB, 3 passes, a fresh salt each time). Who wrote it and when is
-  readable but bound to the data, so it can't be changed unnoticed.
+  Argon2id (64 MiB, 3 passes, a fresh salt each time). Which device wrote it last
+  and when is readable but bound to the data, so it can't be changed unnoticed.
 - The passphrase never goes into the folder: each device keeps it in its own system
   keyring. The keys move between the keyring and the file in Mindbench's Rust side and
   never reach the window. Anyone who has the file and your passphrase can read your
@@ -280,10 +311,11 @@ that handles tool calls (the suggestions do).
 - Conversations are stored by Lumo Code on your computer (`~/.lumo/sessions`). When
   you are signed in to Lumo, Lumo Code also keeps an end-to-end encrypted copy in your
   Lumo account; switch on **Local only** in Settings to stop that.
-- With a sync folder set, Mindbench copies Lumo Code's session files there and nothing
-  else (see [Conversations on other devices](#conversations-on-other-devices)). Mindbench
-  itself sends nothing over the network for this; your sync program does. Shared
-  settings and API keys only go there encrypted with your passphrase (see
+- With a sync folder set, Mindbench puts your conversations there, encrypted with your
+  passphrase, and nothing else from `~/.lumo` (see
+  [Conversations on other devices](#conversations-on-other-devices)). Mindbench itself
+  sends nothing over the network for this; your sync program does. Shared settings and
+  API keys also only go there encrypted (see
   [Sharing settings and keys](#sharing-settings-and-keys)).
 - Images in replies are not loaded from the internet, so a reply can't send data out
   through an image address (for example after Lumo read a booby-trapped file).
@@ -409,8 +441,10 @@ it call a tool, so permission prompts and diffs can be seen.
 | `src-tauri/src/local.rs` | Finds Ollama and LM Studio, downloads Ollama models |
 | `src-tauri/src/claude.rs` | Finds Claude skills and links them into `~/.lumo/skills` |
 | `src-tauri/src/files.rs` | Project files for `@`, reverting a file, opening files, saving an export |
-| `src-tauri/src/search.rs` | Search in Lumo Code's session files |
-| `src-tauri/src/sync.rs` | Sync folder: copy this device's sessions, read other devices' |
+| `src-tauri/src/search.rs` | Search in Lumo Code's session files (and, through `vault.rs`, the sync folder) |
+| `src-tauri/src/sync.rs` | Sync folder check, device name, reading a session as steps |
+| `src-tauri/src/vault.rs` | Conversations across devices: encrypted segments, taking over, forks |
+| `src-tauri/examples/vault_cli.rs` | Dev only: `vault.rs` over stdin/stdout, for the dev bridge and tests |
 | `src-tauri/src/share.rs` | Settings and keys shared through the sync folder, encrypted |
 | `src/lib/rpc.ts` | JSON-RPC 2.0 over newline-delimited JSON |
 | `src/lib/transcript.ts` | Turns ACP `session/update` into the chat's items |
@@ -427,7 +461,7 @@ it call a tool, so permission prompts and diffs can be seen.
 | `src/components/AiChain.vue` | The list of AIs in Settings |
 | `src/lib/changes.ts` | Files changed in a session, for the changes panel |
 | `src/lib/exportMd.ts` | A conversation as Markdown |
-| `src/lib/sync.ts` | Conversations on other devices, through a synced folder |
+| `src/lib/sync.ts` | Sync rounds every two seconds, busy marks, linking projects, shared settings |
 | `src/lib/notify.ts` | Desktop notifications |
 | `src/lib/shortcuts.ts` | Keyboard shortcuts |
 | `src/lib/bridge.ts` | Tauri calls, or the dev bridge in a browser |

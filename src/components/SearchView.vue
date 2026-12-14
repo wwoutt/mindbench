@@ -3,6 +3,8 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { call } from "../lib/bridge";
 import { ago, t } from "../lib/i18n";
+import { projects } from "../lib/settings";
+import { searchRemote } from "../lib/sync";
 
 interface Hit {
   cwd: string;
@@ -12,10 +14,12 @@ interface Hit {
   role: string;
   matches: number;
   ts: number;
+  /** A conversation from another device, in a project with no folder here yet. */
+  remote?: { id: string; device: string; name: string };
 }
 
 const props = defineProps<{ chatCwd: string | null; skipCwd: string | null }>();
-const emit = defineEmits<{ open: [cwd: string, sessionId: string] }>();
+const emit = defineEmits<{ open: [cwd: string, sessionId: string]; remote: [id: string] }>();
 
 const query = ref(sessionStorage.getItem("mindbench.search") ?? "");
 const hits = ref<Hit[]>([]);
@@ -36,9 +40,15 @@ async function search() {
   const mine = ++run;
   busy.value = true;
   try {
-    const res = await call<Hit[]>("search_sessions", { query: q, skipCwd: props.skipCwd });
+    // Here (Lumo Code's folder, including conversations from other devices in a
+    // project here) and, encrypted in the sync folder, the ones not linked yet.
+    const places = props.chatCwd ? [...projects.list, props.chatCwd] : [...projects.list];
+    const [here, elsewhere] = await Promise.all([
+      call<Hit[]>("search_sessions", { query: q, skipCwd: props.skipCwd, places }),
+      searchRemote<Hit>(q).catch(() => [] as Hit[]),
+    ]);
     if (mine === run) {
-      hits.value = res;
+      hits.value = [...here, ...elsewhere].sort((a, b) => b.ts - a.ts);
       searched.value = q;
     }
   } finally {
@@ -89,11 +99,12 @@ onMounted(() => {
     <p v-if="busy" class="muted"><span class="dots" /></p>
     <p v-if="empty" class="muted">{{ t("searchNone") }}</p>
     <div class="list">
-      <button v-for="h in hits" :key="h.sessionId" class="list-item hit" @click="emit('open', h.cwd, h.sessionId)">
+      <button v-for="h in hits" :key="h.sessionId" class="list-item hit" @click="h.remote ? emit('remote', h.remote.id) : emit('open', h.cwd, h.sessionId)">
         <div class="hit-text">
           <div class="li-title">{{ h.title || h.sessionId.slice(0, 8) }}</div>
           <div class="li-desc">
-            <span class="tag">{{ place(h.cwd) }}</span>
+            <span class="tag">{{ h.remote ? h.remote.name : place(h.cwd) }}</span>
+            <span v-if="h.remote" class="muted">🖥 {{ t("searchNotLinked", { device: h.remote.device }) }} · </span>
             {{ ago(new Date(h.ts).toISOString()) }} · {{ t("searchMatches", { n: h.matches }) }}
           </div>
           <div class="hit-snippet">
