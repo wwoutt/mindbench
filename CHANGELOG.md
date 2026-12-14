@@ -3,7 +3,7 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
-## 0.5.0
+## 0.5.1
 
 - New: carry on on any device, through a folder you sync yourself (Syncthing, Nextcloud,
   a NAS); choose it under **Settings > Other devices**. A conversation started on one
@@ -39,13 +39,17 @@ release text on GitHub and the "What's new" text Mindbench shows before updating
 - For developers: the dev bridge only answers the dev UI, so other websites can't make
   it run programs.
 
+## 0.5.0
+
+Not released on its own: its changes are in 0.5.1.
+
 ## 0.4.1
 
-Not released on its own: its changes are in 0.5.0.
+Not released on its own: its changes are in 0.5.1.
 
 ## 0.4.0
 
-Not released on its own: its changes are in 0.4.1.
+Not released on its own: its changes are in 0.5.1.
 
 ## 0.3.2
 
