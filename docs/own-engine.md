@@ -151,7 +151,7 @@ note (`model-no-tools`, step 1).
 - Compare with Lumo Code on the same tasks; adjust the system prompt and limits.
 - The checklist (in Dutch): [testlijst-eigen-motor.md](testlijst-eigen-motor.md).
 
-### 10. Docs and release
+### 10. Docs and release — done (0.6.0)
 - README: what the own engine can and can't do yet, the modes, undo, the guard.
 - CHANGELOG, then a release when you say so.
 

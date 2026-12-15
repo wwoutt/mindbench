@@ -21,8 +21,11 @@ not continued; the own engine's conversations open with the own engine, also on 
 computer with Lumo Code. **Settings → Engine** chooses per device: automatic (Lumo
 Code when it's found), always Lumo Code, or always Mindbench's own engine.
 
-Code without Lumo Code uses Mindbench's own engine (being built, see
+Code without Lumo Code uses Mindbench's own engine (see
 [docs/own-engine.md](docs/own-engine.md)): the AI gets tools that Mindbench runs itself.
+Not in it yet: MCP servers, plugins and skills, web pages, images and sub-agents
+(those stay with Lumo Code), and it hasn't been tried much with real AIs or on Windows
+yet, so report what goes wrong.
 It can list a folder, find files, search text, read a file, change files
 (`edit_file` replaces one exact piece, `write_file` writes a whole file) and run
 commands in the project folder (`sh`, or `cmd` on Windows; nothing can be typed into

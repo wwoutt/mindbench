@@ -3,13 +3,13 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
-## Unreleased
+## 0.6.0
 
-- Chat works without Lumo Code: on a computer without it, Mindbench talks to the AI
+- New: Chat works without Lumo Code: on a computer without it, Mindbench talks to the AI
   directly (Groq, Gemini, OpenRouter, OpenAI, Magnitude, Ollama, LM Studio), with the
   backup chain and free limits as usual. Adding an AI fetches the models from the
   provider itself then.
-- Code without Lumo Code (first part of Mindbench's own engine): the AI can list,
+- New: Code without Lumo Code, with Mindbench's own engine: the AI can list,
   find, search and read the project's files with tools Mindbench runs itself, inside
   the project folder and never secret files. It can also change files, with the
   modes Ask (diff first, your OK), Files on their own, Plan and Everything on its
@@ -22,7 +22,8 @@ release text on GitHub and the "What's new" text Mindbench shows before updating
   `CLAUDE.md`, up to the repository root. Its conversations are saved as Lumo Code
   saves sessions, so search finds them and sync takes them to your other devices.
   Settings → Engine chooses Lumo Code or the own engine per device; the own
-  engine's conversations open with it next to Lumo Code too.
+  engine's conversations open with it next to Lumo Code too. Not tried much with real
+  AIs or on Windows yet: please report what goes wrong.
 - Fixed: with several people on one computer login, someone without a key of their
   own could use another person's API key. Keys in the keyring are now kept per person;
   the settings say what Lumo Code itself still shares on one login (its Proton sign-in
