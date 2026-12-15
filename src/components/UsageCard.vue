@@ -3,7 +3,7 @@
 import { computed } from "vue";
 import { t } from "../lib/i18n";
 import { settings } from "../lib/settings";
-import { limitRows, refreshUsage, usage } from "../lib/usage";
+import { limitRows, mainAiName, refreshUsage, usage, usesLumo } from "../lib/usage";
 import LimitBars from "./LimitBars.vue";
 import PlanBadge from "./PlanBadge.vue";
 
@@ -16,10 +16,10 @@ const rows = computed(() => limitRows(t, settings));
 <template>
   <div class="usage-card" :class="{ on: active }" role="button" tabindex="0" @click="emit('open')" @keydown.enter="emit('open')">
     <div class="uc-head">
-      <span>{{ t("limitsHeader") }} · {{ usage.provider || "lumo" }}</span>
+      <span>{{ t("limitsHeader") }} · {{ mainAiName() }}</span>
       <button class="icon-btn" :class="{ spin: usage.loading }" :title="t('refresh')" @click.stop="refreshUsage(true)">↻</button>
     </div>
-    <PlanBadge v-if="usage.plan !== 'not-lumo'" />
+    <PlanBadge v-if="usesLumo() && usage.plan !== 'not-lumo'" />
     <LimitBars :rows="rows" compact />
   </div>
 </template>

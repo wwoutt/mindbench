@@ -18,15 +18,30 @@ tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri-plugin-updater = "2"
-tauri-plugin-process = "2"
 tauri-plugin-notification = "2"
-reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
-keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 argon2 = "0.5"
 chacha20poly1305 = "0.10"
 blake2 = "0.10"
+# The own engine (engine.rs): searching and walking project folders.
+regex = "1"
+walkdir = "2"
+
+# The phone: https roots of its own (Mozilla's list), see ai.rs `http_client`.
+[target.'cfg(target_os = "android")'.dependencies]
+webpki-root-certs = "1"
+# Asking Android for "All files access" to read the sync folder (phone.rs);
+# both already come with Tauri on Android.
+jni = "0.21"
+ndk-context = "0.1"
+
+# Desktop only: the phone app (Android) has no system keyring of this kind and no
+# self-update (it is installed as an APK).
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
 
 # Key stretching (Argon2id) is slow without optimisation, also in dev builds and tests.
 [profile.dev.package.argon2]

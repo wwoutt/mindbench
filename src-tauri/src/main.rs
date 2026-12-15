@@ -5,5 +5,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    // Run by Lumo Code as a hook (guard.rs): answer and quit, no window.
+    if std::env::args().nth(1).as_deref() == Some(mindbench_lib::guard::FLAG) {
+        std::process::exit(mindbench_lib::guard::hook_main());
+    }
     mindbench_lib::run()
 }

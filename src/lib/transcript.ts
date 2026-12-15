@@ -35,6 +35,10 @@ export interface ToolState {
   rawInput?: unknown;
   rawOutput?: unknown;
   permission?: PermissionAsk;
+  /** Why this call needs your OK (guard.ts), when it does. */
+  guard?: { category: string; detail: string };
+  /** You allowed it after Mindbench held it back. */
+  guardAllowed?: boolean;
 }
 
 /** An image or file sent with a message; `url` is set for images. */

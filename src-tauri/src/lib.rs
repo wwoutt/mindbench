@@ -15,10 +15,18 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 mod ai;
+mod chat;
+pub mod people;
+pub mod guard;
+pub mod engine;
+pub mod sessions;
+mod phone;
+mod portable;
 mod claude;
 mod files;
 mod local;
 mod search;
+mod secrets;
 mod share;
 mod sync;
 mod usage;
@@ -95,10 +103,13 @@ fn find_lumo(override_path: Option<&str>) -> Option<PathBuf> {
             }
         }
     }
-    let home = home_dir()?;
-    [home.join(".local/bin").join(exe), home.join(".cargo/bin").join(exe)]
-        .into_iter()
-        .find(|p| p.is_file())
+    // Next to Mindbench (the portable version on a stick may carry it), where
+    // Lumo Code's Windows installer puts it, where install.sh puts it.
+    let beside = portable::exe_dir().map(|d| d.join(exe));
+    let windows = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Programs").join("lumo").join(exe));
+    let home = home_dir();
+    let unix = home.iter().flat_map(|h| [h.join(".local/bin").join(exe), h.join(".cargo/bin").join(exe)]);
+    beside.into_iter().chain(windows).chain(unix).find(|p| p.is_file())
 }
 
 fn lumo_command(lumo: Option<&str>) -> Result<Command, String> {
@@ -352,7 +363,7 @@ fn create_skill(
 /// The folder the chats without a project run in (Lumo Code needs a working folder).
 #[tauri::command]
 fn chat_dir(app: AppHandle) -> Result<String, String> {
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("chats");
+    let dir = portable::data_dir(&app)?.join("chats");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.to_string_lossy().into_owned())
 }
@@ -361,28 +372,42 @@ fn chat_dir(app: AppHandle) -> Result<String, String> {
 /// no capabilities (see capabilities/default.json), so the site can't call Mindbench.
 #[tauri::command]
 async fn open_lumo_chat(app: AppHandle) -> Result<(), String> {
+    #[cfg(mobile)]
+    return Err(format!("not on the phone: {}", app.package_info().name));
+    #[cfg(desktop)]
     if let Some(w) = app.get_webview_window("lumo-chat") {
         let _ = w.unminimize();
         let _ = w.show();
         return w.set_focus().map_err(|e| e.to_string());
     }
-    let url = "https://lumo.proton.me/".parse::<tauri::Url>().map_err(|e| e.to_string())?;
-    tauri::WebviewWindowBuilder::new(&app, "lumo-chat", tauri::WebviewUrl::External(url))
-        .title("Lumo")
-        .inner_size(1100.0, 820.0)
-        .build()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    #[cfg(desktop)]
+    {
+        let url = "https://lumo.proton.me/".parse::<tauri::Url>().map_err(|e| e.to_string())?;
+        tauri::WebviewWindowBuilder::new(&app, "lumo-chat", tauri::WebviewUrl::External(url))
+            .title("Lumo")
+            .inner_size(1100.0, 820.0)
+            .build()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    portable::prepare();
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_opener::init());
+    // The phone app is installed as an APK: no self-update; secrets in its own folder.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build()).plugin(tauri_plugin_process::init());
+    #[cfg(mobile)]
+    let builder = builder.setup(|app| {
+        secrets::init(app.path().app_data_dir()?);
+        Ok(())
+    });
+    builder
         .manage(Agents::default())
         .invoke_handler(tauri::generate_handler![
             lumo_path,
@@ -413,6 +438,29 @@ pub fn run() {
             vault::vault_busy,
             vault::vault_read,
             vault::vault_search,
+            vault::vault_usage,
+            ai::openrouter_free_tier,
+            chat::chat_models,
+            chat::chat_set_key,
+            chat::chat_send,
+            chat::chat_cancel,
+            share::share_pull,
+            people::sync_people,
+            guard::guard_check,
+            engine::engine_tool,
+            engine::engine_cancel,
+            engine::engine_context,
+            sessions::engine_sessions,
+            sessions::engine_session_read,
+            sessions::engine_session_append,
+            guard::guard_allow,
+            guard::guard_install,
+            ai::ai_set_url,
+            portable::is_portable,
+            vault::vault_browse,
+            phone::phone_find_sync,
+            phone::phone_files_access,
+            phone::phone_files_ask,
             vault::vault_fork_read,
             vault::vault_fork_delete,
             share::share_passphrase_set,

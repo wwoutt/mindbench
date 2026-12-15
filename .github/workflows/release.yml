@@ -73,6 +73,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - uses: tauri-apps/tauri-action@v0
+        id: tauri
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -85,3 +86,21 @@ jobs:
           prerelease: false
           includeUpdaterJson: true
           args: ${{ matrix.args }}
+
+      # The portable Windows version (src-tauri/src/portable.rs): the same
+      # mindbench.exe in a zip with the file that makes it portable.
+      - name: Portable zip (Windows)
+        if: startsWith(matrix.platform, 'windows')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = (Get-Content package.json | ConvertFrom-Json).version
+          $name = "Mindbench_${version}_x64-portable.zip"
+          $dir = New-Item -ItemType Directory -Path "portable/Mindbench"
+          Copy-Item src-tauri/target/release/mindbench.exe $dir
+          Copy-Item tools/portable/mindbench-portable.txt $dir
+          Copy-Item LICENSE "$dir/LICENSE.txt"
+          Compress-Archive -Path "portable/Mindbench" -DestinationPath $name
+          gh api -X POST "https://uploads.github.com/repos/${{ github.repository }}/releases/${{ steps.tauri.outputs.releaseId }}/assets?name=$name" `
+            -H "Content-Type: application/zip" --input $name

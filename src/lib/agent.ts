@@ -5,6 +5,9 @@
 // session's transcript lives in a reactive SessionView the chat screen renders.
 
 import { call, on } from "./bridge";
+import { guardAllow, guardCheck } from "./guard";
+import { DIRECT_PROVIDERS, DirectPeer, engine } from "./direct";
+import { CHAT_ARGS } from "./chat";
 import { reactive } from "vue";
 import type {
   ContentBlock,
@@ -26,14 +29,20 @@ import {
   applyUpdate,
   emptyTranscript,
   upsertTool,
+  type ToolState,
   type TranscriptState,
   type UserAttachment,
 } from "./transcript";
 import { agentLaunch, aiChain, settings } from "./settings";
-import { aiLabel, retryNotice, switchOnRetry, switchReason } from "./fallback";
-import { notePlanError, refreshUsageSoon } from "./usage";
+import { aiLabel, retryNotice, switchOnRetry, switchReason, type AiEntry } from "./fallback";
+import { notePlanError, refreshUsageSoon, usage } from "./usage";
+import { firstWithRoom, noteLimitError } from "./limits";
+import { classifyTask, fits, routing, taskKinds, type TaskKind } from "./tasks";
 import { LONG_TASK_MS, notify } from "./notify";
 import { t } from "./i18n";
+
+/** How long an AI this process left after an error isn't picked again (see `parked`). */
+const PARK_MS = 3_600_000;
 
 export interface SessionView {
   id: string;
@@ -41,6 +50,14 @@ export interface SessionView {
   state: TranscriptState;
   busy: boolean;
   loaded: boolean;
+  /** The kind of work of the last turn (tasks.ts). */
+  taskKind?: TaskKind | null;
+  /** "Plan first" is on: messages go to a strong AI in plan mode (read-only). */
+  planFirst?: boolean;
+  /** A plan turn is running (also when it moves on to the next AI). */
+  planning?: boolean;
+  /** A plan is ready to be carried out: the mode to go back to for that. */
+  planReady?: string;
 }
 
 type Status = "idle" | "starting" | "ready" | "error" | "stopped";
@@ -76,7 +93,11 @@ function listenOnce(): Promise<void> {
 
 export class AgentConnection {
   readonly key = `agent-${Math.random().toString(36).slice(2)}`;
-  peer: RpcPeer | null = null;
+  peer: RpcPeer | DirectPeer | null = null;
+  /** With Lumo Code: the own engine for its own conversations (from a device
+   *  without Lumo Code, say), which Lumo Code can't load. */
+  private own: DirectPeer | null = null;
+  private ownIds = new Set<string>();
   generation = -1;
   info: InitializeResponse | null = null;
   status: Status = "idle";
@@ -88,6 +109,10 @@ export class AgentConnection {
   aiIndex = 0;
   /** Sessions whose attempt was stopped to move on to the next AI, with why. */
   private switchWanted = new Map<string, string>();
+  /** AIs this process moved away from after an error, and until when (ms) they
+   *  aren't picked again: a broken key or an error limits.ts didn't recognise would
+   *  otherwise send the next turn straight back. */
+  private parked = new Map<string, number>();
   private permissionWaiters = new Map<string, (optionId: string | null) => void>();
 
   /** `extraArgs` go after the options from Settings, e.g. a harness for chats. */
@@ -104,6 +129,37 @@ export class AgentConnection {
     // A new process doesn't know the old one's sessions: load them again when used.
     for (const s of this.sessions.values()) s.loaded = false;
     this.peer?.close("restarted");
+    if (engine.direct) {
+      // No Lumo Code here: chat with the AI directly (direct.ts), with the first AI
+      // of the chain from here on that Mindbench can reach itself.
+      const chain = aiChain(settings);
+      const ok = (i: number) => DIRECT_PROVIDERS.includes(chain[i]?.provider ?? "");
+      let i = Math.min(this.aiIndex, chain.length - 1);
+      while (i < chain.length && !ok(i)) i++;
+      if (i >= chain.length) i = chain.findIndex((_, j) => ok(j));
+      if (i < 0) {
+        this.status = "error";
+        this.errorText = t("directNoAi");
+        throw new RpcError(-32000, this.errorText);
+      }
+      this.aiIndex = i;
+      // Chats only talk; a project gets the own engine's tools (engine.ts).
+      const chatOnly = CHAT_ARGS.every((a) => this.extraArgs.includes(a));
+      this.peer = new DirectPeer(
+        this.ai,
+        { onNotification: (m, p) => this.onNotification(m, p), onRequest: (m, p) => this.onRequest(m, p) },
+        !chatOnly,
+      );
+      try {
+        this.info = await this.peer.request<InitializeResponse>("initialize");
+        this.status = "ready";
+      } catch (e) {
+        this.status = "error";
+        this.errorText = errorMessage(e);
+        throw e;
+      }
+      return;
+    }
     this.peer = new RpcPeer(
       { send: (line) => call("agent_send", { id: this.key, line }) },
       {
@@ -139,7 +195,32 @@ export class AgentConnection {
     }
   }
 
+  /** The own engine next to Lumo Code, with the first AI of the chain from here
+   *  on that Mindbench can reach itself. */
+  private ownPeer(): DirectPeer {
+    const chain = aiChain(settings);
+    const from = Math.min(this.aiIndex, chain.length - 1);
+    const ai = [...chain.slice(from), ...chain.slice(0, from)].find((e) => DIRECT_PROVIDERS.includes(e.provider));
+    if (!ai) throw new RpcError(-32000, t("directNoAi"));
+    if (this.own) this.own.ai = ai;
+    else {
+      const chatOnly = CHAT_ARGS.every((a) => this.extraArgs.includes(a));
+      this.own = new DirectPeer(ai, { onNotification: (m, p) => this.onNotification(m, p), onRequest: (m, p) => this.onRequest(m, p) }, !chatOnly);
+    }
+    return this.own;
+  }
+
+  /** Who runs a conversation: Lumo Code, or the own engine for its own. */
+  private peerOf(id: string): RpcPeer | DirectPeer {
+    return this.ownIds.has(id) ? this.ownPeer() : this.peer!;
+  }
+
+  private cancelPeer(id: string): RpcPeer | DirectPeer | null {
+    return this.ownIds.has(id) ? this.own : this.peer;
+  }
+
   stop() {
+    if (engine.direct) return;
     void call("agent_stop", { id: this.key });
   }
 
@@ -147,6 +228,11 @@ export class AgentConnection {
   get ai() {
     const chain = aiChain(settings);
     return chain[Math.min(this.aiIndex, chain.length - 1)];
+  }
+
+  /** Remembers a limit error of the AI this process runs (see limits.ts). */
+  noteLimit(text: string) {
+    noteLimitError(this.ai.provider || usage.provider, this.ai.model.trim() || usage.model, text);
   }
 
   get hasNextAi(): boolean {
@@ -161,6 +247,54 @@ export class AgentConnection {
     await this.start();
   }
 
+  /** Before a turn: the first AI of the chain with room for it (limits.ts). That moves
+   *  on before a free limit runs out, and back to an earlier AI once its limit starts
+   *  over. Not while another conversation in this process is busy: restarting Lumo
+   *  Code would stop it. */
+  /** Returns the note for the conversation when it moved (added after it's loaded
+   *  again, which clears the transcript). */
+  private async pickAiWithRoom(kind: TaskKind | null): Promise<string | null> {
+    const chain = aiChain(settings);
+    const route = kind !== null && routing(chain);
+    if ((!settings.autoSwitch && !route) || [...this.sessions.values()].some((x) => x.busy)) return null;
+    const now = new Date();
+    const parked = (i: number) => this.isParked(chain[i]);
+    const notForTask = (i: number) => parked(i) || !fits(chain[i], kind);
+    // Without routing: the first with room. With it: the first with room meant for
+    // this kind of work, else (all of those out) the first with room at all.
+    const anyRoom = settings.autoSwitch ? firstWithRoom(chain, 0, now, parked) : Math.min(this.aiIndex, chain.length - 1);
+    const forTask = !route ? null : settings.autoSwitch ? firstWithRoom(chain, 0, now, notForTask) : chain.findIndex((_, i) => !notForTask(i));
+    const best = forTask !== null && forTask >= 0 ? forTask : anyRoom;
+    if (best === null || best === Math.min(this.aiIndex, chain.length - 1)) return null;
+    const from = aiLabel(this.ai, t("lumoSetting"));
+    const back = best < this.aiIndex;
+    const was = this.aiIndex;
+    // Moved for the kind of work: the AI in use isn't meant for it, or the one
+    // picked is the first meant for it while another had room too.
+    const forWork = route && (!fits(this.ai, kind) || (best === forTask && best !== anyRoom));
+    try {
+      await this.useAi(best);
+    } catch {
+      // It doesn't even start (its key was removed, say): stay where we were.
+      this.park(chain[best]);
+      await this.useAi(was);
+      return null;
+    }
+    const to = aiLabel(this.ai, t("lumoSetting"));
+    const why = forWork ? (kind === "light" ? "aiForLight" : "aiForHeavy") : back ? "aiBackTo" : "aiNearLimit";
+    return t(why, { from, to });
+  }
+
+
+  /** Don't pick this AI again for a while (see `parked`). */
+  park(e: AiEntry) {
+    this.parked.set(`${e.provider}/${e.model.trim()}`, Date.now() + PARK_MS);
+  }
+
+  isParked(e: AiEntry): boolean {
+    return (this.parked.get(`${e.provider}/${e.model.trim()}`) ?? 0) > Date.now();
+  }
+
   /** The "Continue with the next AI" button (when switching by itself is off). */
   async moveToNextAi(s: SessionView): Promise<void> {
     s.state.canSwitchAi = false;
@@ -170,7 +304,9 @@ export class AgentConnection {
   /** Moves this session on to the next AI and asks it to carry on. */
   private async continueOnNextAi(s: SessionView, why: string): Promise<void> {
     const from = aiLabel(this.ai, t("lumoSetting"));
-    await this.useAi(this.aiIndex + 1);
+    this.park(this.ai);
+    // The next one with room left; if none has, simply the next one.
+    await this.useAi(firstWithRoom(aiChain(settings), this.aiIndex + 1) ?? this.aiIndex + 1);
     const to = aiLabel(this.ai, t("lumoSetting"));
     await this.loadSession(s.id);
     addNotice(s.state, "warning", t("aiSwitched", { from, to }), why);
@@ -208,10 +344,11 @@ export class AgentConnection {
     applyUpdate(s.state, n.update);
     if (n.update.sessionUpdate === "agent_message_chunk" && n.update.content.type === "text" && s.busy) {
       const retry = retryNotice(n.update.content.text);
+      if (retry) this.noteLimit(retry.reason);
       if (retry && settings.autoSwitch && this.hasNextAi && switchOnRetry(retry) && !this.switchWanted.has(s.id)) {
         // Lumo Code would wait and try again; stop and go on with the next AI instead.
         this.switchWanted.set(s.id, retry.reason);
-        void this.peer?.notify("session/cancel", { sessionId: s.id });
+        void this.cancelPeer(s.id)?.notify("session/cancel", { sessionId: s.id });
       }
     }
     if (n.update.sessionUpdate === "session_info_update" && n.update.title) {
@@ -234,12 +371,19 @@ export class AgentConnection {
         locations: tc.locations ?? undefined,
         rawInput: tc.rawInput,
       });
-      tool.permission = { options: req.options };
+      // A risky call (guard.ts): only "allow once", and allowing it leaves the
+      // one-time approval the hook checks right after.
+      const hit = await guardCheck(tc.rawInput, this.cwd);
+      if (hit) tool.guard = hit;
+      tool.permission = { options: hit ? req.options.filter((o) => o.kind !== "allow_always") : req.options };
       void notify(t("notifyPermission"), tc.title ?? "");
       const optionId = await new Promise<string | null>((resolve) =>
         this.permissionWaiters.set(`${req.sessionId}/${tc.toolCallId}`, resolve),
       );
       tool.permission.answer = optionId ?? "cancelled";
+      if (hit && req.options.find((o) => o.optionId === optionId)?.kind.startsWith("allow")) {
+        await guardAllow(tc.rawInput).catch((e) => addError(s.state, errorMessage(e)));
+      }
       const res: RequestPermissionResponse = optionId
         ? { outcome: { outcome: "selected", optionId } }
         : { outcome: { outcome: "cancelled" } };
@@ -248,6 +392,15 @@ export class AgentConnection {
     // We tell the agent we have no file system or terminal of our own, so it
     // shouldn't ask for those.
     throw new RpcError(-32601, `method not supported: ${method}`);
+  }
+
+  /** You allow a call the guard held back (guard.ts): once, exactly that call, and
+   *  the AI is asked to make it again. */
+  async allowHeldBack(s: SessionView, tool: ToolState): Promise<void> {
+    if (s.busy || tool.guardAllowed) return;
+    await guardAllow(tool.rawInput);
+    tool.guardAllowed = true;
+    await this.prompt(s, t("guardGoAhead", { what: tool.title }));
   }
 
   answerPermission(sessionId: string, toolCallId: string, optionId: string | null) {
@@ -259,8 +412,18 @@ export class AgentConnection {
   async listSessions(): Promise<SessionInfo[]> {
     if (!this.peer || !this.info?.agentCapabilities?.sessionCapabilities?.list) return [];
     const res = await this.peer.request<ListSessionsResponse>("session/list", { cwd: this.cwd });
-    this.sessionList = res.sessions;
-    return res.sessions;
+    let sessions = res.sessions;
+    if (!engine.direct) {
+      // The own engine's conversations in this project, which Lumo Code can't continue.
+      const own = (await call<{ sessionId: string; title: string | null; updatedAt: number; own: boolean }[]>("engine_sessions", { cwd: this.cwd }).catch(() => [])).filter((f) => f.own);
+      for (const f of own) this.ownIds.add(f.sessionId);
+      sessions = [
+        ...sessions.filter((x) => !this.ownIds.has(x.sessionId)),
+        ...own.map((f) => ({ sessionId: f.sessionId, cwd: this.cwd, title: f.title, updatedAt: new Date(f.updatedAt).toISOString() })),
+      ].sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")));
+    }
+    this.sessionList = sessions;
+    return sessions;
   }
 
   async newSession(): Promise<SessionView> {
@@ -273,6 +436,7 @@ export class AgentConnection {
       } catch (e) {
         const msg = errorMessage(e);
         notePlanError(msg);
+        this.noteLimit(msg);
         // e.g. a Lumo plan without the API fails here, before any message.
         if (!(settings.autoSwitch && this.hasNextAi && switchReason(msg))) throw e;
         skipped.push(`${aiLabel(this.ai, t("lumoSetting"))}: ${msg}`);
@@ -295,11 +459,21 @@ export class AgentConnection {
     s.state = emptyTranscript();
     s.busy = true;
     try {
-      const res = await this.peer!.request<LoadSessionResponse>("session/load", {
-        sessionId: id,
-        cwd: this.cwd,
-        mcpServers: [],
-      });
+      let res: LoadSessionResponse;
+      for (;;) {
+        try {
+          res = await this.peerOf(id).request<LoadSessionResponse>("session/load", { sessionId: id, cwd: this.cwd, mcpServers: [] });
+          break;
+        } catch (e) {
+          // e.g. no key for this AI: open the conversation with the next one.
+          const msg = errorMessage(e);
+          if (!(settings.autoSwitch && this.hasNextAi && switchReason(msg))) throw e;
+          const from = aiLabel(this.ai, t("lumoSetting"));
+          this.park(this.ai);
+          await this.useAi(firstWithRoom(aiChain(settings), this.aiIndex + 1) ?? this.aiIndex + 1);
+          addNotice(s.state, "warning", t("aiSwitched", { from, to: aiLabel(this.ai, t("lumoSetting")) }), msg);
+        }
+      }
       s.state.configOptions = res?.configOptions ?? s.state.configOptions;
       s.state.modes = res?.modes?.availableModes ?? s.state.modes;
       s.state.currentModeId = res?.modes?.currentModeId ?? s.state.currentModeId;
@@ -314,27 +488,79 @@ export class AgentConnection {
 
   /** Sends a message; `extra` are attachments and file links (see attachments.ts),
    *  `shown` how the attachments appear in the transcript. */
-  async prompt(s: SessionView, text: string, extra: ContentBlock[] = [], shown: UserAttachment[] = []): Promise<void> {
+  async prompt(
+    s: SessionView,
+    text: string,
+    extra: ContentBlock[] = [],
+    shown: UserAttachment[] = [],
+    opts: { kind?: TaskKind } = {},
+  ): Promise<void> {
     const refused = await turnHooks.before(s);
     if (refused) return void addNotice(s.state, "warning", refused);
     try {
-      await this.promptNow(s, text, extra, shown);
+      await this.promptNow(s, text, extra, shown, opts);
     } finally {
       turnHooks.after(s);
     }
   }
 
-  private async promptNow(s: SessionView, text: string, extra: ContentBlock[], shown: UserAttachment[]): Promise<void> {
-    // After a turn on another device the file has grown: Lumo Code must read it
-    // again first, or it appends to its old copy and breaks the session's chain.
+  /** Plan first, carry out after (step 9): the strong AI (marked for heavy work)
+   *  makes a plan in plan mode, which can't change files. The conversation then
+   *  offers to carry it out (`runPlan`); typing again asks for a better plan. */
+  async planFirst(s: SessionView, text: string, extra: ContentBlock[] = [], shown: UserAttachment[] = []): Promise<void> {
+    const now = s.state.currentModeId;
+    const back = s.planReady ?? (now && now !== "plan" ? now : "ask");
+    s.planReady = undefined;
+    s.planning = true;
+    try {
+      await this.prompt(s, text, [{ type: "text", text: `\n\n${t("planInstruction")}` }, ...extra], shown, { kind: "heavy" });
+    } finally {
+      s.planning = false;
+    }
+    // Only when this turn ran and ended in an answer (not refused, not an error).
+    const items = s.state.items;
+    const asked = [...items].reverse().find((i) => i.type === "user");
+    if (items[items.length - 1]?.type === "agent" && asked?.type === "user" && asked.text === text) s.planReady = back;
+  }
+
+  /** Carries out the plan of `planFirst` with the AI for light work, in the mode
+   *  the conversation had before. */
+  async runPlan(s: SessionView): Promise<void> {
+    if (s.planReady === undefined) return;
+    await this.prompt(s, t("planRun"), [], [], { kind: "light" });
+  }
+
+  private async promptNow(
+    s: SessionView,
+    text: string,
+    extra: ContentBlock[],
+    shown: UserAttachment[],
+    opts: { kind?: TaskKind },
+  ): Promise<void> {
+    // Light or heavy work (tasks.ts): given (plan first), set by hand for this
+    // conversation, else guessed; "carry on" after a switch keeps the kind of the
+    // turn it carries on.
+    const kind =
+      opts.kind ?? taskKinds[s.id] ?? (text === t("aiContinue") ? (s.taskKind ?? null) : classifyTask(text, extra.length));
+    s.taskKind = kind;
+    // A plan turn runs in plan mode; the first turn after a plan goes back to the
+    // mode from before it.
+    const mode = s.planning ? "plan" : s.planReady;
+    if (!s.planning) s.planReady = undefined;
+    const moved = await this.pickAiWithRoom(kind);
+    // After a turn on another device the file has grown (or Lumo Code was restarted
+    // with another AI): Lumo Code must read it again first, or it appends to its old
+    // copy and breaks the session's chain.
     if (!s.loaded) await this.loadSession(s.id);
+    if (mode && s.state.currentModeId !== mode) await this.setOption(s, "mode", mode);
+    if (moved) addNotice(s.state, "info", moved);
     addUserMessage(s.state, text, shown);
     s.busy = true;
     const started = Date.now();
     s.state.canSwitchAi = false;
     let moveOn: string | null = null;
     try {
-      const res = await this.peer!.request<PromptResponse>("session/prompt", {
+      const res = await this.peerOf(s.id).request<PromptResponse>("session/prompt", {
         sessionId: s.id,
         prompt: [{ type: "text", text }, ...extra],
       });
@@ -349,6 +575,7 @@ export class AgentConnection {
     } catch (e) {
       const msg = errorMessage(e);
       notePlanError(msg);
+      this.noteLimit(msg);
       if (settings.autoSwitch && this.hasNextAi && switchReason(msg)) moveOn = msg;
       else {
         addError(s.state, msg);
@@ -372,12 +599,12 @@ export class AgentConnection {
         this.permissionWaiters.delete(key);
       }
     }
-    await this.peer?.notify("session/cancel", { sessionId: s.id });
+    await this.cancelPeer(s.id)?.notify("session/cancel", { sessionId: s.id });
   }
 
   async setOption(s: SessionView, configId: string, value: string): Promise<void> {
     try {
-      const res = await this.peer!.request<{ configOptions?: TranscriptState["configOptions"] }>(
+      const res = await this.peerOf(s.id).request<{ configOptions?: TranscriptState["configOptions"] }>(
         "session/set_config_option",
         { sessionId: s.id, configId, value },
       );
@@ -386,7 +613,7 @@ export class AgentConnection {
     } catch (e) {
       if (configId === "mode") {
         // Older agents only know session/set_mode.
-        await this.peer!.request("session/set_mode", { sessionId: s.id, modeId: value });
+        await this.peerOf(s.id).request("session/set_mode", { sessionId: s.id, modeId: value });
         s.state.currentModeId = value;
       } else addError(s.state, errorMessage(e));
     }
@@ -408,8 +635,24 @@ export async function agentFor(cwd: string, extraArgs: string[] = []): Promise<A
     agents.set(cwd, new AgentConnection(cwd, extraArgs));
     a = agents.get(cwd)!; // the reactive proxy
   }
-  if (a.status === "idle" || a.status === "stopped" || a.status === "error") await a.start();
+  if (a.status === "idle" || a.status === "stopped" || a.status === "error") await startWithRoom(a);
   return a;
+}
+
+/** Starts Lumo Code with the first AI of the chain that has room (limits.ts), and
+ *  when that AI can't even start (no key set up, say), with the next one. */
+async function startWithRoom(a: AgentConnection): Promise<void> {
+  const chain = aiChain(settings);
+  if (settings.autoSwitch) a.aiIndex = firstWithRoom(chain, 0, new Date(), (i) => a.isParked(chain[i])) ?? a.aiIndex;
+  for (;;) {
+    try {
+      return await a.start();
+    } catch (e) {
+      if (!(settings.autoSwitch && a.hasNextAi && switchReason(a.errorText || errorMessage(e)))) throw e;
+      a.park(a.ai);
+      a.aiIndex = firstWithRoom(chain, a.aiIndex + 1) ?? a.aiIndex + 1;
+    }
+  }
 }
 
 /** Stops every agent; the next use starts it again with the current settings. */

@@ -43,9 +43,10 @@ const vaultBin = path.join(path.dirname(new URL(import.meta.url).pathname), ".."
 const vaultState = path.join(tmpdir(), `mindbench-dev-sync-${Buffer.from(lumoHome).toString("hex").slice(-16)}`);
 let vaultProc = null;
 const vaultWaiting = [];
-async function vaultCall({ dir, device, ...req }) {
-  const root = syncRoot(dir);
-  if (!devPass) throw "sync-no-passphrase";
+async function vaultCall({ dir, device, pass, ...req }) {
+  const root = req.cmd.startsWith("guard_") || req.cmd.startsWith("engine_") ? "" : syncRoot(dir);
+  pass ??= devPass;
+  if (!pass && !["choose", "people"].includes(req.cmd)) throw "sync-no-passphrase";
   if (!vaultProc) {
     if (!existsSync(vaultBin)) throw "dev bridge: run `cargo build --example vault_cli` in src-tauri first";
     vaultProc = spawn(vaultBin, [], { stdio: ["pipe", "pipe", "inherit"] });
@@ -57,7 +58,7 @@ async function vaultCall({ dir, device, ...req }) {
     });
     vaultProc.on("exit", () => (vaultProc = null));
   }
-  const full = { ...req, root, sessions: path.join(lumoHome, "sessions"), state: vaultState, device: cleanDevice(device), pass: devPass };
+  const full = { ...req, root, sessions: path.join(lumoHome, "sessions"), state: vaultState, device: cleanDevice(device ?? ""), pass: pass ?? "" };
   return new Promise((resolve, reject) => {
     vaultWaiting.push({ resolve, reject });
     vaultProc.stdin.write(JSON.stringify(full) + "\n");
@@ -88,12 +89,20 @@ function devOpen(pass, e) {
   }
 }
 
+const devCancelled = new Set();
+let devFilesAccess = false;
+let devPhonePass = "";
+const devChatModels = (provider) =>
+  ({ groq: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "test-limit-model"], gemini: ["gemini-2.5-flash", "gemini-2.5-pro"], openrouter: ["openai/gpt-4o", "deepseek/deepseek-r1:free", "meta-llama/llama-3.3-70b-instruct:free"] })[provider] ?? [];
+
 function emit(event, payload) {
   const data = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
   for (const res of clients) res.write(data);
 }
 
 function findLumo(override) {
+  // DEV_NO_LUMO=1: act as a computer without Lumo Code (src/lib/direct.ts).
+  if (process.env.DEV_NO_LUMO === "1") return null;
   if (override) return override;
   if (process.env.LUMO_BIN) return process.env.LUMO_BIN;
   for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
@@ -190,7 +199,7 @@ async function getJson(url) {
 }
 
 
-const KEY_VARS = { anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY", openrouter: "OPENROUTER_API_KEY", groq: "GROQ_API_KEY", gemini: "GEMINI_API_KEY" };
+const KEY_VARS = { anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY", openrouter: "OPENROUTER_API_KEY", groq: "GROQ_API_KEY", gemini: "GEMINI_API_KEY", magnitude: "MAGNITUDE_API_KEY" };
 const devKeys = new Map();
 // Same as ai.rs: free AIs Lumo Code has no provider for go into providers.json,
 // without changing what is there.
@@ -214,6 +223,31 @@ function ensureProvider(id) {
   writeFileSync(file + ".mindbench-new", JSON.stringify(v, null, 2) + "\n");
   renameSync(file + ".mindbench-new", file);
 }
+// Same as ai.rs magnitude_base / set_provider_url: Magnitude at an address of your own.
+function magnitudeBase(url) {
+  let u = String(url ?? "").trim().replace(/\/+$/, "");
+  u = u.replace(/\/inference\/v1$/, "").replace(/\/+$/, "");
+  const rest = u.replace(/^https?:\/\//, "");
+  if (rest === u || !rest || /[\s?#@]/.test(rest)) throw "magnitude-bad-url";
+  return `${u}/inference/v1`;
+}
+function setMagnitudeUrl(url) {
+  const base = magnitudeBase(url);
+  const file = path.join(lumoHome, "providers.json");
+  let v = {};
+  if (existsSync(file)) {
+    const text = readFileSync(file, "utf8");
+    if (text.trim()) try { v = JSON.parse(text); } catch { throw "providers-json-invalid"; }
+  }
+  v.providers ??= {};
+  const mine = v.providers.magnitude;
+  if (mine && mine.api_key_env !== "MAGNITUDE_API_KEY") return null;
+  v.providers.magnitude = { base_url: base, api_key_env: "MAGNITUDE_API_KEY" };
+  mkdirSync(lumoHome, { recursive: true });
+  writeFileSync(file + ".mindbench-new", JSON.stringify(v, null, 2) + "\n");
+  renameSync(file + ".mindbench-new", file);
+  return null;
+}
 function aiModels(provider, key, lumo) {
   const bin = findLumo(lumo);
   if (!bin) throw "lumo-not-found";
@@ -236,6 +270,11 @@ async function fetchModels(provider, key, lumo) {
   try {
     return { models: aiModels(provider, key, lumo), note: null };
   } catch (e) {
+    // No Lumo Code: the provider itself (ai.rs, chat.rs direct_models), faked here.
+    if (e === "lumo-not-found" && ["groq", "gemini", "openrouter"].includes(provider)) {
+      if (key ? key.startsWith("bad") : !devKeys.has(provider)) throw key ? "HTTP 401: Invalid API Key" : "no API key stored";
+      return { models: devChatModels(provider), note: null };
+    }
     if (!String(e).includes("anthropic-version")) throw e;
     const k = key ?? devKeys.get("anthropic");
     if (!k) return { models: KNOWN_CLAUDE, note: "known-claude" };
@@ -283,6 +322,10 @@ const commands = {
   // AIs (src-tauri/src/ai.rs). Keys live only in this process's memory here.
   ai_models: ({ provider, lumo }) => fetchModels(provider, null, lumo),
   ai_has_key: ({ provider }) => devKeys.has(provider),
+  ai_set_url: ({ provider, url }) => {
+    if (provider !== "magnitude") throw "no-url-for-provider";
+    return setMagnitudeUrl(url);
+  },
   ai_set_key: ({ provider, key, lumo }) => {
     if (!KEY_VARS[provider]) throw "no-key-for-provider";
     key = key.trim();
@@ -333,20 +376,20 @@ const commands = {
     for (const d of readdirSync(root)) {
       const dir = path.join(root, d);
       for (const f of readdirSync(dir).filter((n) => n.endsWith(".jsonl"))) {
-        let provider = "?";
+        let provider = "?", model = "", sid = "";
         readFileSync(path.join(dir, f), "utf8").split("\n").forEach((line, i) => {
           if (!line.trim()) return;
           if (i > 0 && !line.includes('"usage"') && !line.includes("remaining_limits")) return;
           const v = JSON.parse(line);
           const body = v.body ?? {};
-          if (i === 0) return void (provider = body.provider ?? "?");
+          if (i === 0) return void ((provider = body.provider ?? "?"), (model = body.model ?? ""), (sid = body.session_id ?? ""));
           const lim = find(body, "remaining_limits");
           if (lim !== undefined && (out.limits_ts === null || v.ts >= out.limits_ts)) {
             out.limits = lim;
             out.limits_ts = v.ts;
           }
           if (v.ts >= since_ms && body.usage && typeof body.usage === "object")
-            out.records.push({ ts: v.ts, provider, input: body.usage.prompt_tokens ?? 0, output: body.usage.completion_tokens ?? 0 });
+            out.records.push({ id: `${sid}:${v.seq ?? i}`, ts: v.ts, provider, model: body.served_by ?? model, input: body.usage.prompt_tokens ?? 0, output: body.usage.completion_tokens ?? 0 });
         });
       }
     }
@@ -489,16 +532,36 @@ const commands = {
   open_path: () => null, // the browser page can't open local files
   save_text_file: () => null, // the page downloads the file itself
   device_name: () => cleanDevice(hostname().split(".")[0]),
-  share_passphrase_set: async ({ passphrase, dir, device }) => {
+  share_passphrase_set: async ({ passphrase, dir, device, newPerson }) => {
     if (passphrase && [...passphrase].length < 10) throw "sync-passphrase-short";
-    if (dir && passphrase) await vaultCall({ cmd: "passChanged", dir, device, newPass: passphrase }).catch(() => {});
+    // Whose space in the sync folder (people.rs), as the app does.
+    if (dir && passphrase) {
+      await vaultCall({ cmd: "choose", dir, device, newPass: passphrase, newPerson: !!newPerson });
+      // The dev bridge's shared-settings file isn't the app's format, so Rust can't
+      // tell whose it is: a vault first makes the space known by its passphrase.
+      await vaultCall({ cmd: "tick", dir, device, pass: passphrase, args: {} });
+    }
     devPass = passphrase || null;
     lastShared = null;
     return null;
   },
   share_passphrase_has: () => !!devPass,
-  share_sync: ({ dir, device, settings, since, force }) => {
-    const root = syncRoot(dir);
+  sync_people: ({ dir }) => vaultCall({ cmd: "people", dir }),
+  // Asking before risky actions: the real guard.rs, with vault_cli as the hook.
+  guard_check: ({ args, cwd }) => vaultCall({ cmd: "guard_check", args, cwd, pass: "-" }),
+  guard_allow: ({ args }) => vaultCall({ cmd: "guard_allow", args, pass: "-" }),
+  guard_install: ({ on }) => vaultCall({ cmd: "guard_install", on, pass: "-" }),
+  // Commands run in the one vault_cli process, so keep them short here; no live
+  // output and Stop doesn't reach them (the app does both).
+  engine_tool: ({ cwd, name, args, preview, guard }) => vaultCall({ cmd: "engine_tool", cwd, name, args, preview, guard, pass: "-" }),
+  engine_cancel: () => null,
+  engine_context: ({ cwd }) => vaultCall({ cmd: "engine_context", cwd, pass: "-" }),
+  engine_sessions: ({ cwd }) => vaultCall({ cmd: "engine_sessions", cwd, pass: "-" }),
+  engine_session_read: ({ cwd, id }) => vaultCall({ cmd: "engine_session_read", cwd, id, pass: "-" }),
+  engine_session_append: ({ cwd, id, lines }) => vaultCall({ cmd: "engine_session_append", cwd, id, lines, pass: "-" }),
+  share_sync: async ({ dir, device, settings, since, force }) => {
+    // This person's space (people.rs), from the real Rust code.
+    const root = await vaultCall({ cmd: "space", dir });
     if (!devPass) throw "sync-no-passphrase";
     const me = cleanDevice(device);
     const out = { settings: null, from: null, ts: 0, wrote: false };
@@ -530,8 +593,72 @@ const commands = {
   // Conversations: the real Rust code (src-tauri/src/vault.rs) through its dev CLI.
   vault_tick: ({ dir, device, args }) => vaultCall({ cmd: "tick", dir, device, args }),
   vault_busy: ({ dir, device, sessionId, on }) => vaultCall({ cmd: "busy", dir, device, sessionId, on }),
+  vault_browse: ({ dir, device }) => vaultCall({ cmd: "browse", dir, device }),
   vault_read: ({ dir, device, id }) => vaultCall({ cmd: "read", dir, device, id }),
   vault_search: ({ dir, device, query }) => vaultCall({ cmd: "search", dir, device, query }),
+  vault_usage: ({ dir, device, mine }) => vaultCall({ cmd: "usage", dir, device, mine }),
+  // No network from the dev bridge: the tier is unknown.
+  openrouter_free_tier: () => null,
+  is_portable: () => false,
+  // The phone's own chat (chat.rs), faked: no AI is called. A key starting with
+  // "bad" is refused; a model with "limit" in its name answers with Groq's 429.
+  chat_set_key: ({ provider, key }) => {
+    if (!key?.trim() || key.startsWith("bad")) throw new Error("HTTP 401: Invalid API Key");
+    devKeys.set(provider, key.trim());
+    return devChatModels(provider);
+  },
+  chat_models: ({ provider }) => {
+    if (!devKeys.has(provider)) throw new Error("no API key stored");
+    return devChatModels(provider);
+  },
+  chat_cancel: ({ id }) => devCancelled.add(id),
+  // Taking over from the computer (share.rs share_pull, phone.rs), faked: any folder
+  // with a mindbench-settings.enc in it; "test passphrase 123" opens it.
+  phone_files_access: () => devFilesAccess,
+  phone_files_ask: () => { devFilesAccess = true; },
+  phone_find_sync: () => [],
+  share_pull: ({ dir, passphrase }) => {
+    if (!existsSync(path.join(dir, "mindbench-settings.enc"))) throw new Error("sync-no-file");
+    const pass = passphrase ?? devPhonePass;
+    if (!pass) throw new Error("sync-no-passphrase");
+    if (pass !== "test passphrase 123") throw new Error("sync-wrong-passphrase");
+    devPhonePass = pass;
+    devPass ??= pass; // the conversations (vault_cli) open with it too
+    devKeys.set("groq", "gsk_test_not_a_real_key");
+    devKeys.set("gemini", "AIza_test_not_a_real_key");
+    return {
+      settings: { provider: "groq", model: "openai/gpt-oss-120b", backups: [{ provider: "gemini", model: "gemini-2.5-flash" }, { provider: "lumo", model: "" }] },
+      from: "test-laptop",
+      ts: Date.now() - 60_000,
+    };
+  },
+  // With `tools`: a user message "!tool <name> <json>" gets that tool call back, a
+  // tool result gets a reply that quotes it; a model with "notools" refuses tools.
+  chat_send: async ({ id, provider, model, messages, tools }) => {
+    if (!devKeys.has(provider)) throw new Error("no API key stored");
+    if (model.includes("limit"))
+      throw new Error("HTTP 429: Rate limit reached for model `" + model + "` on requests per day (RPD): Limit 100, Used 100, Requested 1.");
+    const lastMsg = messages[messages.length - 1] ?? {};
+    if (tools?.length) {
+      if (model.includes("notools")) throw new Error("model-no-tools: HTTP 400: `" + model + "` does not support tool use");
+      const m = lastMsg.role === "user" && /^!tool (\S+)\s*(.*)$/s.exec(lastMsg.content ?? "");
+      if (m) return { model, input: 20 * messages.length, output: 10, cancelled: false, finish: "tool_calls", tool_calls: [{ id: "call_" + Date.now(), name: m[1], arguments: m[2] || "{}" }] };
+      if (lastMsg.role === "tool") {
+        const reply = `(nep) Tool-resultaat ontvangen: ${String(lastMsg.content).slice(0, 200)}`;
+        emit("chat-delta", { id, text: reply });
+        return { model, input: 20 * messages.length, output: reply.length / 4, cancelled: false, finish: "stop", tool_calls: [] };
+      }
+    }
+    const last = lastMsg.content ?? "";
+    const reply = `**${model}** (nep) heeft ${messages.length} bericht(en) gezien. Je vroeg: "${last}"`;
+    let cancelled = false;
+    for (const word of reply.split(/(?<= )/)) {
+      if (devCancelled.delete(id)) { cancelled = true; break; }
+      emit("chat-delta", { id, text: word });
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    return { model, input: 20 * messages.length, output: reply.length / 4, cancelled, finish: "stop", tool_calls: [] };
+  },
   vault_fork_read: ({ dir, device, file }) => vaultCall({ cmd: "forkRead", dir, device, file }),
   vault_fork_delete: ({ dir, device, file }) => vaultCall({ cmd: "forkDelete", dir, device, file }),
   search_sessions: ({ query, skipCwd, places }) => {

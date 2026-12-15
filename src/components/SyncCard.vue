@@ -4,7 +4,7 @@ import { computed, onMounted, ref } from "vue";
 import { pickFolder } from "../lib/bridge";
 import { lang, t, type Key } from "../lib/i18n";
 import { saveSettings, settings } from "../lib/settings";
-import { deviceName, setPassphrase, sync, syncNow } from "../lib/sync";
+import { deviceName, loadPeople, setPassphrase, sync, syncNow } from "../lib/sync";
 
 const ERRORS: Record<string, Key> = {
   "sync-missing": "syncMissing",
@@ -15,6 +15,7 @@ const ERRORS: Record<string, Key> = {
   "sync-bad-file": "shareBadFile",
   "sync-no-passphrase": "shareNoPassphrase",
   "sync-gone": "syncGone",
+  "sync-not-yours": "peopleNotYours",
 };
 const explain = (code: string) => (ERRORS[code] ? t(ERRORS[code]) : code);
 const error = computed(() => (sync.error ? explain(sync.error) : ""));
@@ -23,13 +24,18 @@ const pass = ref("");
 const pass2 = ref("");
 const passError = ref("");
 const editing = ref(false);
+/** Someone new in a sync folder others already use: a space of their own. */
+const newPerson = ref(false);
+/** Others use the folder too, or this device could be someone new there. */
+const others = computed(() => sync.people.count > (sync.people.mine ? 1 : 0));
 
 async function share() {
   passError.value = "";
   if (pass.value !== pass2.value) return void (passError.value = t("sharePassphraseMismatch"));
   try {
-    await setPassphrase(pass.value);
+    await setPassphrase(pass.value, newPerson.value);
     pass.value = pass2.value = "";
+    newPerson.value = false;
     editing.value = false;
   } catch (e) {
     passError.value = explain(String(e));
@@ -52,6 +58,7 @@ async function choose() {
 function changed() {
   saveSettings();
   sync.error = "";
+  void loadPeople();
   void syncNow();
 }
 
@@ -64,7 +71,10 @@ function stop() {
 
 const clock = (ms: number) => new Date(ms).toLocaleTimeString(lang.value, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
-onMounted(() => void deviceName());
+onMounted(() => {
+  void deviceName();
+  void loadPeople();
+});
 </script>
 
 <template>
@@ -97,6 +107,10 @@ onMounted(() => void deviceName());
       <h3 class="share-head">{{ t("shareTitle") }}</h3>
       <p class="hint">{{ t("shareIntro") }}</p>
       <template v-if="sync.sharing && !editing">
+        <p v-if="sync.people.mine && sync.people.count > 1" class="ok small people">
+          👤 {{ t("peopleYours", { n: sync.people.count }) }}
+        </p>
+        <p v-if="sync.people.count > 1" class="hint small">{{ t("peopleSameLogin") }}</p>
         <p v-if="sync.shareError" class="bad small">{{ explain(sync.shareError) }}</p>
         <p v-else-if="sync.sharedFrom" class="ok small">
           ✓ {{ t("shareStatus", { device: sync.sharedFrom, time: new Date(sync.sharedTs).toLocaleString(lang) }) }}
@@ -116,6 +130,18 @@ onMounted(() => void deviceName());
           <input v-model="pass2" type="password" autocomplete="new-password" minlength="10" required />
         </label>
         <p class="hint">{{ t("sharePassphraseHint") }}</p>
+        <fieldset v-if="others" class="people-choice">
+          <legend>{{ sync.people.count === 1 ? t("peopleWhoOne") : t("peopleWho", { n: sync.people.count }) }}</legend>
+          <label class="check">
+            <input v-model="newPerson" type="radio" :value="false" />
+            <span>{{ editing && sync.people.mine ? t("peopleSameChange") : t("peopleSame") }}</span>
+          </label>
+          <label class="check">
+            <input v-model="newPerson" type="radio" :value="true" />
+            <span>{{ t("peopleNew") }}</span>
+          </label>
+          <p class="hint">{{ t("peopleHint") }}</p>
+        </fieldset>
         <p v-if="passError" class="bad small">{{ passError }}</p>
         <div class="row">
           <button class="btn primary" type="submit">{{ t("shareStart") }}</button>

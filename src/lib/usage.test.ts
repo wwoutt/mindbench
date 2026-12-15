@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("./bridge", () => ({ call: vi.fn(), on: vi.fn() }));
 vi.mock("./agent", () => ({ AgentConnection: class {}, errorMessage: String }));
 vi.mock("./settings", () => ({ settings: {} }));
+vi.mock("./limits", () => ({ chainStates: () => [], startLimitSharing: vi.fn(), updateLimits: vi.fn() }));
 
 const { band, fmtTokens, isPlanError, limitRows, parseKeys, parseWhoami, summarise, usage, weekStart } = await import("./usage");
 

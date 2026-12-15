@@ -10,10 +10,14 @@
 // times, saying so in the reply ("_rate limited: …; trying again in 11s (1 of 10)_").
 // Mindbench reads that line and switches instead of waiting.
 
+import type { TaskUse } from "./tasks";
+
 export interface AiEntry {
   /** A Lumo Code provider; "" means the one set with `lumo setup`. */
   provider: string;
   model: string;
+  /** What it is for when routing by task (tasks.ts); missing means "all". */
+  use?: TaskUse;
 }
 
 export const PROVIDER_NAMES: Record<string, string> = {
@@ -23,6 +27,7 @@ export const PROVIDER_NAMES: Record<string, string> = {
   openrouter: "OpenRouter",
   groq: "Groq",
   gemini: "Gemini",
+  magnitude: "Magnitude",
   ollama: "Ollama",
   lmstudio: "LM Studio",
   mock: "Mock",
@@ -35,13 +40,13 @@ export function aiLabel(e: AiEntry, fallback = "Lumo Code"): string {
 }
 
 /** Providers that have no default model: Lumo Code needs `--model` for them. */
-export const NEEDS_MODEL = new Set(["anthropic", "openai", "openrouter", "groq", "gemini", "ollama", "lmstudio"]);
+export const NEEDS_MODEL = new Set(["anthropic", "openai", "openrouter", "groq", "gemini", "magnitude", "ollama", "lmstudio"]);
 
 const OUT_OF_TOKENS =
   /HTTP (402|429)\b|insufficient[_ ](credits|quota|funds|balance)|exceeded your (current )?quota|credit balance is too low|out of (tokens|credits)|(usage|token|daily|weekly|monthly|plan) limit|limit (reached|exceeded)|quota|billing|needs a plan that includes the Lumo API|is on the free plan|rate.?limit/i;
 
 const NOT_SET_UP =
-  /HTTP (401|403)\b|invalid (x-)?api[_ -]?key|incorrect api key|api key (is )?(missing|not set|invalid)|needs [A-Z_]+_API_KEY|no api key|unauthori[sz]ed|authentication|not signed in|sign in to/i;
+  /HTTP (401|403)\b|invalid (x-)?api[_ -]?key|incorrect api key|api key (is )?(missing|not set|invalid)|needs [A-Z_]+_API_KEY|needs an? api[_ -]?key|no api key|unauthori[sz]ed|authentication|not signed in|sign in to|model-no-tools/i;
 
 export type SwitchReason = "limit" | "setup";
 

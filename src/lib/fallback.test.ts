@@ -10,6 +10,9 @@ describe("backup AIs", () => {
     expect(switchReason("This account needs a plan that includes the Lumo API")).toBe("limit");
     expect(switchReason("HTTP 401: invalid x-api-key")).toBe("setup");
     expect(switchReason("anthropic needs ANTHROPIC_API_KEY")).toBe("setup");
+    expect(switchReason("provider `groq` needs an API key: run `lumo setup`, set GROQ_API_KEY or pass --api-key")).toBe("setup");
+    // A model that can't use tools (chat.rs tools_error): on to one that can.
+    expect(switchReason("model-no-tools: HTTP 400: `llama-guard` does not support tool use")).toBe("setup");
     expect(switchReason("file not found: src/a.rs")).toBeNull();
     expect(switchReason("context window exceeded")).toBeNull();
   });

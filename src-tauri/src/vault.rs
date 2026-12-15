@@ -39,8 +39,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-const VAULT_FILE: &str = "mindbench-vault.json";
+pub(crate) const VAULT_FILE: &str = "mindbench-vault.json";
 pub(crate) const CONVS: &str = "mindbench-conversations";
+/// Each device's use of the AIs with free limits (see src/lib/limits.ts), one sealed
+/// file per device, so devices never write the same file.
+const USAGE: &str = "mindbench-usage";
 const STATE_FILE: &str = "vault-state.json";
 const FORKS: &str = "forks";
 const MAGIC: &[u8; 4] = b"MBV1";
@@ -131,6 +134,39 @@ fn read_vault(root: &Path) -> Result<Option<VaultFile>, String> {
 }
 
 /// Writes through a temporary name Syncthing ignores, so no device ever sees half a file.
+/// Whether `root` has a vault (people.rs: then it is someone's space).
+pub(crate) fn has_vault(root: &Path) -> bool {
+    root.join(VAULT_FILE).is_file()
+}
+
+/// Whether `pass` opens the vault in `root`; None when there is none.
+pub(crate) fn opens(root: &Path, pass: &str) -> Option<bool> {
+    let f = read_vault(root).ok()??;
+    Some(unwrap(pass, &f).is_ok())
+}
+
+/// Wraps the vault key in `root` with `new` instead of `old` (people.rs: a new
+/// passphrase for your own space, when this device's old one opens it).
+pub(crate) fn rewrap(root: &Path, old: &str, new: &str) -> Result<(), String> {
+    let f = read_vault(root)?.ok_or("sync-no-vault")?;
+    let key = unwrap(old, &f)?;
+    write_atomic(&root.join(VAULT_FILE), &serde_json::to_vec(&wrap(new, &key)?).map_err(|e| e.to_string())?)?;
+    GEN.fetch_add(1, Ordering::SeqCst);
+    Ok(())
+}
+
+/// Makes the vault of a new space (people.rs), so it is known as that person's
+/// from the start.
+pub(crate) fn create(root: &Path, pass: &str) -> Result<(), String> {
+    if has_vault(root) {
+        return Err("sync-vault-exists".into());
+    }
+    let mut key = [0u8; 32];
+    OsRng.fill_bytes(&mut key);
+    let f = wrap(pass, &Key { kid: random_hex(8), key })?;
+    write_atomic(&root.join(VAULT_FILE), &serde_json::to_vec(&f).map_err(|e| e.to_string())?)
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().ok_or("bad-path")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -337,11 +373,36 @@ struct State {
 /// Each device's state by its state folder (one in the app; two in tests).
 static STATES: Mutex<Option<HashMap<PathBuf, State>>> = Mutex::new(None);
 
+/// The state and the forks are sealed with the vault key too: they hold titles,
+/// project names and (forks) whole conversations, and the state folder can be on
+/// a USB stick (portable.rs).
+fn state_aad(key: &Key) -> String {
+    format!("mindbench-state:1:{}", key.kid)
+}
+
+fn fork_aad(key: &Key, file: &str) -> String {
+    format!("mindbench-fork:1:{}:{file}", key.kid)
+}
+
+/// A fork's text: sealed, or plain from before forks were sealed.
+fn open_fork(key: &Key, file: &str, data: Vec<u8>) -> Option<Vec<u8>> {
+    if data.starts_with(MAGIC) {
+        open_blob(key, &fork_aad(key, file), &data)
+    } else {
+        Some(data)
+    }
+}
+
 fn with_state<R>(state_dir: &Path, key: &Key, f: impl FnOnce(&mut State) -> R) -> Result<R, String> {
     let mut all = STATES.lock().unwrap();
     let all = all.get_or_insert_with(HashMap::new);
     let st = all.entry(state_dir.to_path_buf()).or_insert_with(|| {
-        std::fs::read(state_dir.join(STATE_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        let Ok(b) = std::fs::read(state_dir.join(STATE_FILE)) else { return State::default() };
+        match open_blob(key, &state_aad(key), &b) {
+            Some(plain) => serde_json::from_slice(&plain).unwrap_or_default(),
+            // From before it was sealed: taken over once, then written sealed.
+            None => serde_json::from_slice::<State>(&b).map(|st| State { dirty: true, ..st }).unwrap_or_default(),
+        }
     });
     if st.kid != key.kid {
         // A new vault key: what was known belongs to the old one.
@@ -355,7 +416,7 @@ fn with_state<R>(state_dir: &Path, key: &Key, f: impl FnOnce(&mut State) -> R) -
     let r = f(st);
     if st.dirty {
         st.dirty = false;
-        let bytes = serde_json::to_vec(&*st).map_err(|e| e.to_string())?;
+        let bytes = seal_blob(key, &state_aad(key), &serde_json::to_vec(&*st).map_err(|e| e.to_string())?)?;
         std::fs::create_dir_all(state_dir).map_err(|e| e.to_string())?;
         let tmp = state_dir.join(format!("{STATE_FILE}.tmp"));
         std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
@@ -859,7 +920,9 @@ impl Round<'_> {
                 let forks = self.v.state_dir.join(FORKS);
                 std::fs::create_dir_all(&forks).map_err(|e| e.to_string())?;
                 let stem = meta.file.trim_end_matches(".jsonl");
-                std::fs::copy(&l.path, forks.join(format!("{stem}-{}.jsonl", now_ms()))).map_err(|e| e.to_string())?;
+                let name = format!("{stem}-{}.jsonl", now_ms());
+                let old = std::fs::read(&l.path).map_err(|e| e.to_string())?;
+                write_atomic(&forks.join(&name), &seal_blob(self.key, &fork_aad(self.key, &name), &old)?)?;
                 out.forked += 1;
             }
             // In place, so a Lumo Code process holding the file sees the same file.
@@ -926,7 +989,7 @@ fn chain_to(conv: &Conv, leaf: &str) -> Option<Vec<String>> {
     Some(chain)
 }
 
-fn list_forks(state_dir: &Path) -> Vec<Fork> {
+fn list_forks(state_dir: &Path, key: &Key) -> Vec<Fork> {
     let mut out: Vec<Fork> = std::fs::read_dir(state_dir.join(FORKS))
         .into_iter()
         .flatten()
@@ -936,8 +999,15 @@ fn list_forks(state_dir: &Path) -> Vec<Fork> {
             if !safe_file_name(&file) {
                 return None;
             }
-            let data = std::fs::read(f.path()).ok()?;
             let ts = f.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
+            let raw = std::fs::read(f.path()).ok()?;
+            let sealed = raw.starts_with(MAGIC);
+            let data = open_fork(key, &file, raw)?;
+            if !sealed {
+                // From before forks were sealed: seal it now, keeping its time.
+                let _ = seal_blob(key, &fork_aad(key, &file), &data).and_then(|b| write_atomic(&f.path(), &b));
+                let _ = std::fs::File::options().write(true).open(f.path()).and_then(|h| h.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(ts)));
+            }
             Some(Fork { file, title: title_of(&data), ts })
         })
         .collect();
@@ -978,7 +1048,7 @@ impl Vault {
             Ok(out)
         })??;
         remove_old_copies(&self.root, &self.me);
-        out.forks = list_forks(&self.state_dir);
+        out.forks = list_forks(&self.state_dir, &key);
         Ok(out)
     }
 
@@ -998,6 +1068,33 @@ impl Vault {
                 Err(e) => Err(e.to_string()),
             }
         }
+    }
+
+    /// Shares this device's AI use (`mine`, when it changed) and returns the other
+    /// devices' (what they last wrote). Opaque JSON for the app; sealed here.
+    pub fn usage(&self, pass: &dyn Fn() -> Result<String, String>, mine: Option<&Value>) -> Result<Vec<Value>, String> {
+        let key = self.key(pass)?;
+        let devtag = with_state(&self.state_dir, &key, |st| st.devtag.clone())?;
+        let dir = self.root.join(USAGE);
+        let aad = |tag: &str| format!("mindbench-usage:1:{tag}");
+        if let Some(mine) = mine {
+            let plain = serde_json::json!({ "dev": self.me, "data": mine }).to_string();
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            write_atomic(&dir.join(format!("{devtag}.u")), &seal_blob(&key, &aad(&devtag), plain.as_bytes())?)?;
+        }
+        let mut out = Vec::new();
+        for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            let Some(tag) = name.strip_suffix(".u") else { continue };
+            if tag == devtag || tag.len() > 16 || !tag.chars().all(|c| c.is_ascii_hexdigit()) {
+                continue;
+            }
+            let Some(plain) = std::fs::read(f.path()).ok().and_then(|d| open_blob(&key, &aad(tag), &d)) else { continue };
+            if let Ok(v) = serde_json::from_slice::<Value>(&plain) {
+                out.push(v);
+            }
+        }
+        Ok(out)
     }
 
     /// A conversation from the sync folder, to read: its newest branch.
@@ -1046,11 +1143,33 @@ impl Vault {
         Ok(hits)
     }
 
-    pub fn read_fork(&self, file: &str) -> Result<Vec<Step>, String> {
+    /// The conversations in the sync folder, newest first, without writing there:
+    /// for the phone, which reads the computer's conversations but has no Lumo Code
+    /// to continue them in (it continues them as its own chats). No vault yet is an
+    /// error here, not a reason to make one.
+    pub fn browse(&self, pass: &dyn Fn() -> Result<String, String>) -> Result<Vec<Remote>, String> {
+        if read_vault(&self.root)?.is_none() {
+            return Err("sync-no-vault".into());
+        }
+        let key = self.key(pass)?;
+        let args = TickArgs::default();
+        let round = Round { v: self, key: &key, args: &args, convs_dir: self.root.join(CONVS) };
+        let mut out = with_state(&self.state_dir, &key, |st| -> Result<Tick, String> {
+            let mut out = Tick::default();
+            round.pull(st, &mut out)?;
+            Ok(out)
+        })??;
+        out.unmapped.sort_by(|a, b| b.ts.cmp(&a.ts));
+        Ok(out.unmapped)
+    }
+
+    pub fn read_fork(&self, pass: &dyn Fn() -> Result<String, String>, file: &str) -> Result<Vec<Step>, String> {
         if !safe_file_name(file) {
             return Err("bad-path".into());
         }
+        let key = self.key(pass)?;
         let data = std::fs::read(self.state_dir.join(FORKS).join(file)).map_err(|_| "sync-gone".to_string())?;
+        let data = open_fork(&key, file, data).ok_or("sync-gone")?;
         Ok(steps_in(&data[..]))
     }
 
@@ -1065,11 +1184,12 @@ impl Vault {
 // ---------------------------------------------------------------- commands
 
 fn vault(app: &tauri::AppHandle, dir: &str, device: &str) -> Result<Vault, String> {
-    use tauri::Manager;
     Ok(Vault {
-        root: crate::sync::sync_root(dir)?,
-        sessions: crate::lumo_home().ok_or("no-home")?.join("sessions"),
-        state_dir: app.path().app_data_dir().map_err(|e| e.to_string())?.join("sync"),
+        // This person's space in the sync folder (people.rs).
+        root: crate::people::my_space(dir)?,
+        // The phone has no Lumo Code, so no sessions folder: it only browses.
+        sessions: crate::lumo_home().unwrap_or_default().join("sessions"),
+        state_dir: crate::portable::data_dir(app)?.join("sync"),
         me: clean_device(device),
     })
 }
@@ -1082,6 +1202,12 @@ async fn blocking<R: Send + 'static>(f: impl FnOnce() -> Result<R, String> + Sen
 #[tauri::command]
 pub async fn vault_tick(app: tauri::AppHandle, dir: String, device: String, args: TickArgs) -> Result<Tick, String> {
     blocking(move || vault(&app, &dir, &device)?.tick(&crate::share::passphrase, &args)).await
+}
+
+/// The sync folder's conversations, read only (see `Vault::browse`).
+#[tauri::command]
+pub async fn vault_browse(app: tauri::AppHandle, dir: String, device: String) -> Result<Vec<Remote>, String> {
+    blocking(move || vault(&app, &dir, &device)?.browse(&crate::share::passphrase)).await
 }
 
 #[tauri::command]
@@ -1100,8 +1226,13 @@ pub async fn vault_search(app: tauri::AppHandle, dir: String, device: String, qu
 }
 
 #[tauri::command]
+pub async fn vault_usage(app: tauri::AppHandle, dir: String, device: String, mine: Option<Value>) -> Result<Vec<Value>, String> {
+    blocking(move || vault(&app, &dir, &device)?.usage(&crate::share::passphrase, mine.as_ref())).await
+}
+
+#[tauri::command]
 pub async fn vault_fork_read(app: tauri::AppHandle, dir: String, device: String, file: String) -> Result<Vec<Step>, String> {
-    blocking(move || vault(&app, &dir, &device)?.read_fork(&file)).await
+    blocking(move || vault(&app, &dir, &device)?.read_fork(&crate::share::passphrase, &file)).await
 }
 
 #[tauri::command]
@@ -1203,6 +1334,37 @@ mod tests {
     }
 
     #[test]
+    fn the_own_engines_conversations_go_between_devices_too() {
+        // sessions.rs writes them as Lumo Code does; nothing else is needed here.
+        use crate::sessions;
+        use serde_json::json;
+        let base = temp("own-engine");
+        std::fs::create_dir_all(base.join("sync")).unwrap();
+        let (a, b) = (Dev::new(&base, "laptop"), Dev::new(&base, "desktop"));
+        let (ca, cb) = (a.project.to_string_lossy().to_string(), b.project.to_string_lossy().to_string());
+        let start = json!({"kind":"session","body":{"cwd":ca,"session_id":"own1","engine":"mindbench"}});
+        sessions::append(&a.v.sessions, &ca, "own1", &[start, json!({"kind":"user","body":{"text":"Fix the build"}})]).unwrap();
+        sessions::append(&a.v.sessions, &ca, "own1", &[json!({"kind":"assistant","body":{"text":"Done."}})]).unwrap();
+        a.tick(&[]);
+        b.tick(&[]);
+        // The other device lists it in its own folder for the project and goes on.
+        let listed = sessions::list(&b.v.sessions, &cb);
+        assert_eq!((listed.len(), listed[0].own, listed[0].title.as_deref()), (1, true, Some("Fix the build")));
+        sessions::append(&b.v.sessions, &cb, "own1", &[json!({"kind":"user","body":{"text":"And the tests?"}})]).unwrap();
+        b.tick(&[]);
+        assert_eq!(a.tick(&[]).changed.len(), 1);
+        let lines = sessions::read(&a.v.sessions, &ca, "own1").unwrap().lines;
+        let texts: Vec<_> = lines.iter().filter_map(|l| l.pointer("/body/text")?.as_str()).collect();
+        assert_eq!(texts, ["Fix the build", "Done.", "And the tests?"]);
+        assert_eq!(lines.iter().map(|l| l["seq"].as_u64().unwrap()).collect::<Vec<_>>(), [0, 1, 2, 3]);
+        // And search finds it the way it finds Lumo Code's.
+        let file = std::fs::read_dir(a.file("")).unwrap().next().unwrap().unwrap().path();
+        let mut hit = crate::search::empty_hit(ca.clone(), "own1".into());
+        crate::search::scan_lines(std::fs::read_to_string(file).unwrap().lines().skip(1).map(String::from), "tests", &mut hit);
+        assert_eq!(hit.matches, 1);
+    }
+
+    #[test]
     fn hands_over_between_devices() {
         let base = temp("handover");
         std::fs::create_dir_all(base.join("sync")).unwrap();
@@ -1279,8 +1441,14 @@ mod tests {
         assert_eq!(a.read(f), b.read(f));
         assert!(a.read(f).contains("desktop turn"));
         assert_eq!(t.forks.len(), 1);
-        let fork = a.v.read_fork(&t.forks[0].file).unwrap();
+        let fork = a.v.read_fork(&pass, &t.forks[0].file).unwrap();
         assert!(fork.iter().any(|s| s.text == "laptop turn"));
+        assert_eq!(t.forks[0].title, "Plan it");
+        // On disk, the fork and the state are sealed: no titles, no turns.
+        for file in walk(&a.v.state_dir) {
+            let text = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
+            assert!(!text.contains("Plan it") && !text.contains("laptop turn"), "{} is readable", file.display());
+        }
         // The desktop keeps its own.
         assert_eq!(b.tick(&[]).forked, 0);
         a.v.delete_fork(&t.forks[0].file).unwrap();
@@ -1312,6 +1480,122 @@ mod tests {
         assert_eq!(a.tick(&[]).changed.len(), 0, "the laptop keeps its own");
         assert_eq!(a.read(f), b.read(f));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn devices_share_their_ai_use() {
+        let base = temp("usage");
+        std::fs::create_dir_all(base.join("sync")).unwrap();
+        let a = Dev::new(&base, "laptop");
+        let b = Dev::new(&base, "desktop");
+        assert!(a.v.usage(&pass, Some(&serde_json::json!({ "n": 1 }))).unwrap().is_empty());
+        let seen = b.v.usage(&pass, None).unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0]["dev"], "laptop");
+        assert_eq!(seen[0]["data"]["n"], 1);
+        // Sealed: the plain numbers aren't in the file.
+        let file = walk(&base.join("sync")).into_iter().find(|p| p.extension().is_some_and(|e| e == "u")).unwrap();
+        assert!(!String::from_utf8_lossy(&std::fs::read(file).unwrap()).contains("laptop"));
+        b.v.usage(&pass, Some(&serde_json::json!({ "n": 2 }))).unwrap();
+        assert_eq!(a.v.usage(&pass, None).unwrap()[0]["data"]["n"], 2);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn two_people_in_one_sync_folder_see_only_their_own() {
+        let base = temp("people");
+        std::fs::create_dir_all(base.join("sync")).unwrap();
+        let root = base.join("sync").canonicalize().unwrap();
+        let dir = root.to_string_lossy().into_owned();
+        let (pa, pb) = ("wachtzin van anna 1", "wachtzin van bram 2");
+        let person = |name: &str, pass: &str| Vault {
+            root: crate::people::space(&dir, pass).unwrap(),
+            sessions: base.join(name).join("lumo/sessions"),
+            state_dir: base.join(name).join("state"),
+            me: name.into(),
+        };
+
+        // Anna was first: her space is the folder itself.
+        let anna = person("anna", pa);
+        assert_eq!(anna.root, root);
+        let project = base.join("anna/work/app");
+        let f = anna.sessions.join(lumo_dir_name(&project.to_string_lossy())).join("1_ffff.jsonl");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(&f, start(&project.to_string_lossy(), "ffff-1", "Annas geheim")).unwrap();
+        let places = TickArgs { places: vec![Place { path: project.to_string_lossy().into(), key: None }], ..TickArgs::default() };
+        assert_eq!(anna.tick(&|| Ok(pa.into()), &places).unwrap().pushed, 1);
+
+        // Bram is new: a space of his own, under a random name.
+        assert_eq!(crate::people::space(&dir, pb).unwrap_err(), "sync-wrong-passphrase");
+        crate::people::create(&root, pb).unwrap();
+        let bram = person("bram", pb);
+        assert_ne!(bram.root, root);
+        let t = bram.tick(&|| Ok(pb.into()), &TickArgs::default()).unwrap();
+        assert!(t.unmapped.is_empty() && t.changed.is_empty(), "Bram sees none of Anna's");
+        assert!(bram.search(&|| Ok(pb.into()), "geheim").unwrap().is_empty());
+        assert!(bram.browse(&|| Ok(pb.into())).unwrap().is_empty());
+        // Anna still has hers, and doesn't see Bram's space as a conversation.
+        assert_eq!(anna.tick(&|| Ok(pa.into()), &places).unwrap().total, 1);
+        assert_eq!(crate::people::spaces(&root).len(), 2);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn plain_state_and_forks_from_before_get_sealed() {
+        let base = temp("reseal");
+        std::fs::create_dir_all(base.join("sync")).unwrap();
+        let a = Dev::new(&base, "laptop");
+        let f = "1_eeee.jsonl";
+        std::fs::create_dir_all(a.file(f).parent().unwrap()).unwrap();
+        a.append(f, &start(&a.project.to_string_lossy(), "eeee-1", "Geheime titel"));
+        a.tick(&[]);
+        let key = key_for(&a.v.root, &pass, "laptop").unwrap();
+
+        // As an older version left them: the state and a fork in plain text.
+        let plain = with_state(&a.v.state_dir, &key, |st| serde_json::to_vec(&*st).unwrap()).unwrap();
+        STATES.lock().unwrap().as_mut().unwrap().remove(&a.v.state_dir);
+        std::fs::write(a.v.state_dir.join(STATE_FILE), &plain).unwrap();
+        std::fs::create_dir_all(a.v.state_dir.join(FORKS)).unwrap();
+        let fork = a.v.state_dir.join(FORKS).join("1_eeee-5.jsonl");
+        std::fs::write(&fork, start("/x", "eeee-1", "Oude fork")).unwrap();
+
+        // The next round takes them over and seals them.
+        let t = a.tick(&[]);
+        assert_eq!((t.total, t.forks.len(), t.forks[0].title.as_str()), (1, 1, "Oude fork"));
+        for file in [a.v.state_dir.join(STATE_FILE), fork.clone()] {
+            let data = std::fs::read(&file).unwrap();
+            assert!(data.starts_with(MAGIC), "{} is sealed", file.display());
+        }
+        assert_eq!(a.v.read_fork(&pass, "1_eeee-5.jsonl").unwrap()[0].text, "Oude fork");
+        // And they open again after a restart (state read from disk).
+        STATES.lock().unwrap().as_mut().unwrap().remove(&a.v.state_dir);
+        assert_eq!(a.tick(&[]).total, 1);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn the_phone_browses_without_writing() {
+        let base = temp("browse");
+        std::fs::create_dir_all(base.join("sync")).unwrap();
+        let phone = Vault { root: base.join("sync"), sessions: base.join("none"), state_dir: base.join("phone"), me: "phone".into() };
+        assert_eq!(phone.browse(&pass).unwrap_err(), "sync-no-vault");
+        assert!(walk(&base.join("sync")).is_empty(), "no vault is made");
+
+        let a = Dev::new(&base, "laptop");
+        let f = "1_cccc.jsonl";
+        std::fs::create_dir_all(a.file(f).parent().unwrap()).unwrap();
+        a.append(f, &start(&a.project.to_string_lossy(), "cccc-1", "Hoi telefoon"));
+        a.tick(&[]);
+        let snapshot = |d: &Path| walk(d).into_iter().map(|p| (p.clone(), std::fs::read(&p).unwrap())).collect::<Vec<_>>();
+        let before = snapshot(&base.join("sync"));
+
+        let list = phone.browse(&pass).unwrap();
+        assert_eq!((list.len(), list[0].title.as_str(), list[0].device.as_str()), (1, "Hoi telefoon", "laptop"));
+        assert_eq!(phone.read(&pass, &list[0].id).unwrap()[0].text, "Hoi telefoon");
+        assert_eq!(phone.search(&pass, "telefoon").unwrap().len(), 1);
+        assert_eq!(snapshot(&base.join("sync")), before, "the phone wrote nothing in the sync folder");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

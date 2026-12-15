@@ -2204,7 +2204,10 @@ dependencies = [
  "argon2",
  "blake2",
  "chacha20poly1305",
+ "jni 0.21.1",
  "keyring",
+ "ndk-context",
+ "regex",
  "reqwest",
  "rustls",
  "serde",
@@ -2216,6 +2219,8 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-process",
  "tauri-plugin-updater",
+ "walkdir",
+ "webpki-root-certs",
 ]
 
 [[package]]

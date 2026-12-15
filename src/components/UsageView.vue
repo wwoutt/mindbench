@@ -4,7 +4,7 @@ import { computed, ref } from "vue";
 import { call, openExternal } from "../lib/bridge";
 import { t } from "../lib/i18n";
 import { saveSettings, settings } from "../lib/settings";
-import { fmtTokens, limitRows, refreshUsage, usage, type Totals } from "../lib/usage";
+import { fmtTokens, limitRows, refreshUsage, usage, usesLumo, type Totals } from "../lib/usage";
 import LimitBars from "./LimitBars.vue";
 import PlanBadge from "./PlanBadge.vue";
 
@@ -52,7 +52,7 @@ const emit = defineEmits<{ localModel: [] }>();
     </div>
     <p v-if="usage.error" class="bad small">{{ usage.error }}</p>
 
-    <div class="card">
+    <div v-if="usesLumo()" class="card">
       <div class="row wrap">
         <PlanBadge />
         <span v-if="usage.account" class="muted">{{ usage.account }}</span>
@@ -127,7 +127,7 @@ const emit = defineEmits<{ localModel: [] }>();
       </div>
     </div>
 
-    <div class="card">
+    <div v-if="usesLumo()" class="card">
       <h2>{{ t("limitsTitle") }}</h2>
       <table v-if="usage.limits && typeof usage.limits === 'object'" class="table">
         <tbody><tr v-for="(v, k) in usage.limits" :key="k"><td>{{ k }}</td><td class="num">{{ v }}</td></tr></tbody>

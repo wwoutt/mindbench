@@ -3,11 +3,12 @@
 import { computed, ref } from "vue";
 import type { ToolState } from "../lib/transcript";
 import { textOf } from "../lib/transcript";
-import { t } from "../lib/i18n";
+import { t, type Key } from "../lib/i18n";
 import DiffView from "./DiffView.vue";
+import { heldBack } from "../lib/guard";
 
-const props = defineProps<{ tool: ToolState }>();
-const emit = defineEmits<{ answer: [optionId: string | null] }>();
+const props = defineProps<{ tool: ToolState; busy?: boolean }>();
+const emit = defineEmits<{ answer: [optionId: string | null]; allowHeld: [] }>();
 
 const ICONS: Record<string, string> = {
   read: "📄",
@@ -25,6 +26,9 @@ const ICONS: Record<string, string> = {
 const asking = computed(() => !!props.tool.permission && !props.tool.permission.answer);
 const hasDiff = computed(() => props.tool.content.some((c) => c.type === "diff"));
 const open = ref(false);
+/** Held back by the guard (guard.ts): needs your OK for this exact call. */
+const held = computed(() => (props.tool.permission ? null : heldBack(props.tool)));
+const risk = computed(() => props.tool.guard ?? held.value);
 const expanded = computed(() => open.value || asking.value || hasDiff.value);
 
 const statusClass = computed(() => props.tool.status ?? "pending");
@@ -41,7 +45,7 @@ function json(v: unknown) {
 </script>
 
 <template>
-  <div class="tool" :class="[statusClass, { asking }]">
+  <div class="tool" :class="[statusClass, { asking, risky: !!risk && (asking || (held && !tool.guardAllowed)) }]">
     <button class="tool-head" @click="open = !open">
       <span class="tool-icon">{{ ICONS[tool.kind ?? "other"] ?? "•" }}</span>
       <span class="tool-title">{{ tool.title }}</span>
@@ -64,6 +68,19 @@ function json(v: unknown) {
       </details>
     </div>
 
+    <div v-if="risk && (asking || held)" class="guard-why">
+      🛡 <strong>{{ t(held ? "guardHeld" : "guardAsks") }}</strong> {{ t(`guardCat_${risk.category}` as Key) }}
+      <code>{{ risk.detail }}</code>
+    </div>
+    <div v-if="held" class="perm">
+      <span v-if="tool.guardAllowed" class="perm-done">{{ t("guardAllowedOnce") }}</span>
+      <template v-else>
+        <span class="perm-q">{{ t("guardOnlyYou") }}</span>
+        <div class="perm-buttons">
+          <button class="btn" :disabled="busy" @click="emit('allowHeld')">{{ t("guardAllowOnce") }}</button>
+        </div>
+      </template>
+    </div>
     <div v-if="tool.permission" class="perm">
       <template v-if="asking">
         <span class="perm-q">{{ t("permissionAsked") }}</span>

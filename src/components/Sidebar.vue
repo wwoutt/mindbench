@@ -6,6 +6,7 @@ import { keysOf } from "../lib/shortcuts";
 import { projects, settings } from "../lib/settings";
 import { sync } from "../lib/sync";
 import UsageCard from "./UsageCard.vue";
+import { usesLumo } from "../lib/usage";
 import UpdateBanner from "./UpdateBanner.vue";
 
 defineProps<{ view: string; activeProject: string | null; activeSession: string | null; area: "chat" | "code"; chatCwd: string | null }>();
@@ -40,7 +41,7 @@ function folderName(p: string) {
 
     <template v-if="area === 'chat'">
       <button class="btn primary wide" :disabled="!chatCwd" @click="emit('newSession', chatCwd!)">+ {{ t("newChat") }}</button>
-      <button class="side-link" @click="emit('lumoChat')">◐ {{ t("openLumoChat") }} ↗</button>
+      <button v-if="usesLumo()" class="side-link" @click="emit('lumoChat')">◐ {{ t("openLumoChat") }} ↗</button>
       <div class="side-section">
         <div class="side-label">{{ t("chats") }}</div>
         <div class="sessions flat">

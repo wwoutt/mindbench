@@ -15,6 +15,7 @@ import {
   PROVIDER_INFO,
   providerInfo,
   saveKey,
+  setServer,
   setupProblem,
   signInProton,
 } from "../lib/ai";
@@ -49,6 +50,8 @@ const filter = ref("");
 const pick = ref("");
 const other = ref("");
 const keyInput = ref<HTMLInputElement | null>(null);
+/** A model server of your own (Magnitude): its address. */
+const url = ref(settings.magnitudeUrl);
 
 const name = (p: string) => PROVIDER_NAMES[p] ?? p;
 
@@ -76,7 +79,9 @@ async function choose(p: string) {
   error.value = "";
   key.value = "";
   step.value = "setup";
-  keySaved.value = info.value.kind === "key" && (await hasKey(p));
+  keySaved.value = (info.value.kind === "key" || info.value.kind === "server") && (await hasKey(p));
+  // Not set up yet: no list to fetch, ask for the address first.
+  if (info.value.kind === "server" && !settings.magnitudeUrl) return;
   const l = await loadModels(p, true);
   const current = props.target === "main" ? settings : typeof props.target === "number" ? settings.backups[props.target] : null;
   pick.value = current?.provider === p ? current.model : "";
@@ -90,6 +95,23 @@ async function checkKey() {
   error.value = "";
   try {
     await saveKey(chosen.value, key.value);
+    key.value = "";
+    keySaved.value = true;
+    step.value = "model";
+  } catch (e) {
+    error.value = errorMessage(e);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function connect() {
+  busy.value = true;
+  error.value = "";
+  try {
+    await setServer(chosen.value, url.value, key.value);
+    settings.magnitudeUrl = url.value.trim();
+    saveSettings();
     key.value = "";
     keySaved.value = true;
     step.value = "model";
@@ -226,13 +248,36 @@ onMounted(() => {
             <p v-if="keySaved" class="hint"><a href="#" @click.prevent="removeKey">{{ t("aiKeyForget") }}</a></p>
           </template>
 
+          <template v-else-if="info.kind === 'server'">
+            <p>{{ t("aiServerAsk", { name: name(chosen) }) }}</p>
+            <p class="hint">{{ t("aiServerHint") }}</p>
+            <p v-if="models?.error && settings.magnitudeUrl" class="bad small">{{ errorMessage(models.error) }}</p>
+            <form class="server-form" @submit.prevent="connect">
+              <label class="field">
+                <span>{{ t("aiServerUrl") }}</span>
+                <input v-model="url" spellcheck="false" autocomplete="off" placeholder="http://192.168.1.10:10100" />
+              </label>
+              <label class="field">
+                <span>{{ keySaved ? t("aiServerKeySaved") : t("aiServerKey") }}</span>
+                <input v-model="key" type="password" autocomplete="off" spellcheck="false" />
+              </label>
+              <div class="row">
+                <button class="btn primary" type="submit" :disabled="busy || !url.trim() || (!key.trim() && !keySaved)">
+                  {{ busy ? t("aiChecking") : t("aiServerConnect") }}
+                </button>
+              </div>
+            </form>
+            <p v-if="error" class="bad small">{{ error }}</p>
+            <p v-if="keySaved" class="hint"><a href="#" @click.prevent="removeKey">{{ t("aiKeyForget") }}</a></p>
+          </template>
+
           <template v-else-if="info.kind === 'local'">
             <p>{{ t("aiLocalNotRunning", { name: name(chosen) }) }}</p>
             <p v-if="models?.error" class="muted small">{{ models.error }}</p>
             <p v-else class="muted small">{{ t("aiLocalNoModels") }}</p>
             <button class="btn" @click="retry">{{ t("aiCheckAgain") }}</button>
           </template>
-          <p v-if="error && info.kind !== 'key'" class="bad small">{{ error }}</p>
+          <p v-if="error && info.kind !== 'key' && info.kind !== 'server'" class="bad small">{{ error }}</p>
         </template>
       </div>
 
@@ -242,6 +287,7 @@ onMounted(() => {
           <template v-if="models?.note === 'known-claude'">{{ t("aiKnownClaude") }}</template>
           <template v-else>✓ {{ t("aiReady", { name: name(chosen), n: models?.models.length ?? 0 }) }}</template>
           <template v-if="info.kind === 'key'"> · <a href="#" @click.prevent="step = 'setup'">{{ t("aiKeyChange") }}</a></template>
+          <template v-else-if="info.kind === 'server'"> · <a href="#" @click.prevent="step = 'setup'">{{ t("aiServerChange") }}</a></template>
         </p>
         <p v-if="free?.trainsOnFree" class="warning small">{{ t("aiTrainsOnFree", { name: name(chosen) }) }}</p>
         <input v-model="filter" class="pal-search" :placeholder="t('aiFilterModels')" :aria-label="t('aiFilterModels')" />

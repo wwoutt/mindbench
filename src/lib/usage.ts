@@ -12,7 +12,10 @@
 import { reactive } from "vue";
 import { call } from "./bridge";
 import { AgentConnection, errorMessage } from "./agent";
-import { settings } from "./settings";
+import { aiChain, settings } from "./settings";
+import { chainStates, startLimitSharing, updateLimits, type UseRecord } from "./limits";
+import { PROVIDER_NAMES } from "./fallback";
+import { DIRECT_PROVIDERS, engine } from "./engineMode";
 
 export interface Totals {
   input: number;
@@ -31,12 +34,7 @@ export interface KeyUsage {
 
 export type PlanState = "unknown" | "checking" | "ok" | "no-api" | "signed-out" | "not-lumo" | "error";
 
-interface UsageRecord {
-  ts: number;
-  provider: string;
-  input: number;
-  output: number;
-}
+type UsageRecord = Pick<UseRecord, "ts" | "provider" | "input" | "output">;
 
 const empty = (): Totals => ({ input: 0, output: 0, calls: 0 });
 
@@ -49,6 +47,8 @@ export const usage = reactive({
   keyUntil: "",
   provider: "",
   model: "",
+  /** The AI Lumo Code uses when Mindbench names none (from `lumo setup`). */
+  lumoDefault: "lumo",
   plan: "unknown" as PlanState,
   planMessage: "",
   keys: [] as KeyUsage[],
@@ -148,6 +148,22 @@ export function summarise(records: UsageRecord[], now = new Date()) {
   return out;
 }
 
+/** Whether Lumo (Proton) is one of your AIs: only then do Proton's sign-in, plan
+ *  and limits matter. An AI without a provider is Lumo Code's own choice. */
+export function usesLumo(): boolean {
+  // Without Lumo Code, Lumo isn't used at all (direct.ts).
+  if (engine.direct) return false;
+  return aiChain(settings).some((e) => (e.provider || usage.lumoDefault) === "lumo");
+}
+
+/** The name of the AI in use first, for headers. */
+export function mainAiName(): string {
+  const p = engine.direct
+    ? (aiChain(settings).find((e) => DIRECT_PROVIDERS.includes(e.provider))?.provider ?? "")
+    : settings.provider || usage.lumoDefault;
+  return PROVIDER_NAMES[p] ?? p;
+}
+
 export function isPlanError(msg: string): boolean {
   return /needs a plan that includes the Lumo API|is on the free plan/i.test(msg);
 }
@@ -204,7 +220,7 @@ export async function refreshUsage(recheckPlan = false): Promise<void> {
     const [who, config, scan] = await Promise.all([
       lumo(["whoami"]),
       call<{ provider: string | null; model: string | null }>("lumo_config"),
-      call<{ records: UsageRecord[]; limits: Record<string, unknown> | null; limits_ts: number | null }>(
+      call<{ records: UseRecord[]; limits: Record<string, unknown> | null; limits_ts: number | null }>(
         "usage_records",
         { sinceMs: Date.now() - 31 * 86_400_000 },
       ),
@@ -213,19 +229,22 @@ export async function refreshUsage(recheckPlan = false): Promise<void> {
     usage.signedIn = w.signedIn;
     usage.account = w.account;
     usage.keyUntil = w.keyUntil;
-    usage.provider = settings.provider || config.provider || "lumo";
+    usage.lumoDefault = config.provider || "lumo";
+    usage.provider = settings.provider || usage.lumoDefault;
     usage.model = settings.model || config.model || "";
     Object.assign(usage, summarise(scan.records));
     usage.limits = scan.limits;
     usage.limitsTs = scan.limits_ts;
+    void updateLimits(scan.records);
 
-    if (w.signedIn) {
+    if (w.signedIn && usesLumo()) {
       const keys = await lumo(["keys", "list"]);
       usage.keys = parseKeys(keys.stdout);
     } else usage.keys = [];
 
-    if (!w.signedIn) usage.plan = "signed-out";
-    else if (usage.provider !== "lumo") usage.plan = "not-lumo";
+    // Proton's sign-in and plan only matter when Lumo is one of your AIs.
+    if (!usesLumo()) usage.plan = "not-lumo";
+    else if (!w.signedIn) usage.plan = "signed-out";
     else if (recheckPlan || !planChecked || usage.plan === "signed-out" || usage.plan === "not-lumo") {
       planChecked = true;
       await checkPlan();
@@ -249,6 +268,7 @@ export function refreshUsageSoon() {
 /** Refreshes now and then every five minutes. */
 export function startUsagePolling() {
   void refreshUsage(true);
+  startLimitSharing();
   setInterval(() => void refreshUsage(), 5 * 60_000);
 }
 
@@ -311,6 +331,42 @@ function lumoRows(limits: Record<string, unknown> | null, tr: Translate): LimitR
 
 type Translate = (key: any, vars?: Record<string, string | number>) => string;
 
+/** The free limits of the AIs in the chain (limits.ts): requests (and tokens, when
+ *  limited) today, and this minute once it is in use. Counted over all devices. */
+function freeRows(tr: Translate, now: Date): LimitRow[] {
+  return chainStates(now).flatMap((s): LimitRow[] => {
+    const name = PROVIDER_NAMES[s.provider] ?? s.provider;
+    const label = s.group.endsWith("/*") ? name : `${name} · ${s.model.split("/").pop()}`;
+    const share = (used: number, limit: number | null) => (limit ? Math.min(100, (used / limit) * 100) : null);
+    const from = (k: "rpd" | "rpm") => (s.source[k] === "learned" ? ` (${tr("limitLearned")})` : s.source[k] === "account" ? ` (${tr("limitAccount")})` : "");
+    const amount = (k: "rpd" | "rpm", tk: "tpd" | "tpm") => {
+      const req = `${s.used[k]}${s.limit[k] ? " / " + s.limit[k] : ""} ${tr("requests")}${from(k)}`;
+      const tok = s.limit[tk] ? ` · ${fmtTokens(s.used[tk])} / ${fmtTokens(s.limit[tk]!)} ${tr("tokens")}` : "";
+      return s.limit[k] || s.limit[tk] ? req + tok : `${req} · ${tr("limitUnknown")}`;
+    };
+    const most = (a: number | null, b: number | null) => (a === null ? b : b === null ? a : Math.max(a, b));
+    const hitUntil = s.hit ? (s.hit.until ? tr("limitUsedUp", { t: time(new Date(s.hit.until)) }) : tr("limitUsedUpNow")) : "";
+    const out: LimitRow[] = [
+      {
+        id: `free-${s.group}-day`,
+        label: `${label} · ${tr("today")}`,
+        pct: s.hit && s.hit.until === s.dayResets ? 100 : most(share(s.used.rpd, s.limit.rpd), share(s.used.tpd, s.limit.tpd)),
+        reset: s.dayResets ? tr("resetsAt", { t: time(new Date(s.dayResets)) }) : tr("rolling24h"),
+        detail: (hitUntil ? hitUntil + " · " : "") + amount("rpd", "tpd"),
+      },
+    ];
+    if (s.used.rpm > 0 && (s.limit.rpm || s.limit.tpm))
+      out.push({
+        id: `free-${s.group}-min`,
+        label: `${label} · ${tr("thisMinute")}`,
+        pct: most(share(s.used.rpm, s.limit.rpm), share(s.used.tpm, s.limit.tpm)),
+        reset: "",
+        detail: amount("rpm", "tpm"),
+      });
+    return out;
+  });
+}
+
 /** The bars: Lumo's own limits when known, the day and week against your own
  * budgets, and (in a chat) the session's context window. */
 export function limitRows(
@@ -319,7 +375,7 @@ export function limitRows(
   context?: { used: number; size: number } | null,
   now = new Date(),
 ): LimitRow[] {
-  const rows = lumoRows(usage.limits, tr);
+  const rows = [...lumoRows(usage.limits, tr), ...freeRows(tr, now)];
   const pct = (used: number, limit: number) => (limit > 0 ? Math.min(100, (used / limit) * 100) : null);
   const amounts = (used: number, limit: number) => `${fmtTokens(used)}${limit > 0 ? " / " + fmtTokens(limit) : ""} ${tr("tokens")}`;
 

@@ -1,30 +1,41 @@
 <!-- Mindbench: desktop app for the Lumo Code coding agent.
      Copyright (C) 2026 wwoutt. Licensed under the GNU GPL v3 or later; see LICENSE. -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { call, openLumoChat, pickFolder } from "./lib/bridge";
 import { CHAT_ARGS, chatDir } from "./lib/chat";
 import { agentFor, agents, errorMessage, type SessionView } from "./lib/agent";
 import { t } from "./lib/i18n";
-import { projects, settings } from "./lib/settings";
+import { aiChain, projects, settings } from "./lib/settings";
 import Sidebar from "./components/Sidebar.vue";
 import ChatView from "./components/ChatView.vue";
 import SettingsView from "./components/SettingsView.vue";
 import ExtensionsView from "./components/ExtensionsView.vue";
 import UsageView from "./components/UsageView.vue";
-import { startUsagePolling, usage } from "./lib/usage";
+import { startUsagePolling, summarise, usage, usesLumo } from "./lib/usage";
+import { DIRECT_PROVIDERS, direct, engine } from "./lib/direct";
+import { useDirect } from "./lib/engineMode";
+import { updateLimits } from "./lib/limits";
 import { startUpdateChecks } from "./lib/updater";
 import PlanBadge from "./components/PlanBadge.vue";
 import type { SkillInfo } from "./components/Composer.vue";
 import SearchView from "./components/SearchView.vue";
 import DevicesView from "./components/DevicesView.vue";
 import { startSync } from "./lib/sync";
+import { keepServerAddresses } from "./lib/ai";
+import { keepGuard } from "./lib/guard";
 import CommandPalette, { type Command } from "./components/CommandPalette.vue";
 import { actionFor, keysOf, type Action } from "./lib/shortcuts";
 import { checkForUpdates } from "./lib/updater";
 
 type View = "welcome" | "chat" | "extensions" | "settings" | "usage" | "search" | "devices";
 const view = ref<View>("welcome");
+/** Only Lumo in the list and not signed in to Proton: nothing to talk to yet. */
+const noAi = computed(() =>
+  engine.direct
+    ? !aiChain(settings).some((e) => DIRECT_PROVIDERS.includes(e.provider))
+    : usage.plan === "signed-out" && aiChain(settings).every((e) => !e.provider || e.provider === "lumo"),
+);
 const activeProject = ref<string | null>(projects.list[0] ?? null);
 const area = ref<"chat" | "code">(localStorage.getItem("mindbench.area") === "chat" ? "chat" : "code");
 const chatCwd = ref<string | null>(null);
@@ -162,7 +173,7 @@ const commands = computed<Command[]>(() => {
     area.value === "chat"
       ? { id: "code", label: t("cmdCode"), keys: keysOf("code"), run: () => doAction("code") }
       : { id: "chat", label: t("cmdChat"), keys: keysOf("chat"), run: () => doAction("chat") },
-    { id: "lumo-chat", label: t("openLumoChat"), run: () => void openLumoChat() },
+    ...(usesLumo() ? [{ id: "lumo-chat", label: t("openLumoChat"), run: () => void openLumoChat() }] : []),
     { id: "add", label: t("addProject"), run: () => void addProject() },
     { id: "usage", label: t("usageTitle"), run: () => (view.value = "usage") },
     { id: "devices", label: t("devicesTitle"), run: () => (view.value = settings.syncDir ? "devices" : "settings") },
@@ -214,12 +225,29 @@ async function retry() {
 onMounted(async () => {
   window.addEventListener("keydown", onKey);
   startUpdateChecks();
+  keepServerAddresses();
+  keepGuard();
   lumoFound.value = await call<string | null>("lumo_path", { lumo: settings.lumoPath || null });
-  if (lumoFound.value) startUsagePolling();
+  // Without Lumo Code (or by choice), chats talk to the AI directly (direct.ts).
+  engine.direct = useDirect(settings.engine, !!lumoFound.value);
+  if (!engine.direct) startUsagePolling();
+  else {
+    usage.plan = "not-lumo";
+    watch(
+      () => direct.records.length,
+      () => {
+        Object.assign(usage, summarise(direct.records));
+        void updateLimits(direct.records);
+      },
+      { immediate: true },
+    );
+  }
   chatCwd.value = await chatDir().catch(() => null);
   planDir.value = await call<string>("plan_check_dir").catch(() => null);
   startSync(planDir.value, chatCwd.value);
-  if (lumoFound.value) await setArea(area.value);
+  if (!engine.direct) await setArea(area.value);
+  else if (noAi.value) area.value = "chat";
+  else await setArea(area.value);
 });
 onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 </script>
@@ -262,24 +290,34 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
         <div class="choice-row">
           <div class="card choice">
             <h2>{{ t("ownChat") }}</h2>
-            <p class="muted">{{ t("ownChatDesc") }}</p>
+            <p class="muted">{{ t(engine.direct ? "directChatNote" : "ownChatDesc") }}</p>
             <PlanBadge v-if="usage.plan !== 'not-lumo'" />
-            <button class="btn primary" :disabled="!chatCwd || !lumoFound" @click="newSession(chatCwd!)">+ {{ t("newChat") }}</button>
+            <button class="btn primary" :disabled="!chatCwd || (!lumoFound && !engine.direct)" @click="newSession(chatCwd!)">+ {{ t("newChat") }}</button>
           </div>
-          <div class="card choice">
+          <div v-if="usesLumo()" class="card choice">
             <h2>{{ t("lumoChat") }}</h2>
             <p class="muted">{{ t("lumoChatDesc") }}</p>
             <button class="btn" @click="openLumoChat">{{ t("openLumoChat") }} ↗</button>
           </div>
         </div>
-        <p v-if="!lumoFound" class="bad">{{ t("lumoMissing") }}</p>
+        <div v-if="noAi" class="card no-ai">
+          <h2>{{ t("noAiTitle") }}</h2>
+          <p class="muted">{{ t(engine.direct ? "directNoAi" : "noAiText") }}</p>
+          <button class="btn primary" @click="view = 'settings'">{{ t("noAiButton") }}</button>
+        </div>
       </section>
       <section v-else class="welcome">
         <img src="/mindbench.svg" alt="" width="72" height="72" />
         <h1>{{ t("welcomeTitle") }}</h1>
         <p>{{ t("welcomeText") }}</p>
-        <p v-if="!lumoFound" class="bad">{{ t("lumoMissing") }}</p>
+        <p v-if="engine.direct" class="muted">{{ t("directCodeNote") }}</p>
+        <p v-else-if="!lumoFound" class="bad">{{ t("lumoMissing") }}</p>
         <p v-else-if="agent?.status === 'starting'" class="muted">{{ t("starting") }}</p>
+        <div v-if="noAi" class="card no-ai">
+          <h2>{{ t("noAiTitle") }}</h2>
+          <p class="muted">{{ t(engine.direct ? "directNoAi" : "noAiText") }}</p>
+          <button class="btn primary" @click="view = 'settings'">{{ t("noAiButton") }}</button>
+        </div>
         <div class="row center">
           <button class="btn primary" @click="addProject">{{ t("pickFolder") }}</button>
           <button v-if="activeProject" class="btn" @click="newSession(activeProject)">+ {{ t("newSession") }}</button>

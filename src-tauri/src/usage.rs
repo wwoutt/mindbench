@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 use crate::lumo_home;
 
@@ -33,8 +33,11 @@ pub fn lumo_config() -> LumoConfig {
 /// One model reply: when, which provider, and its tokens.
 #[derive(Serialize)]
 pub struct UsageRecord {
+    /// "<session id>:<seq>", the same on every device, to count a reply once.
+    id: String,
     ts: i64,
     provider: String,
+    model: String,
     input: u64,
     output: u64,
 }
@@ -60,6 +63,8 @@ fn find_key<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
 fn scan_file(path: &Path, since_ms: i64, out: &mut UsageScan) {
     let Ok(file) = std::fs::File::open(path) else { return };
     let mut provider = String::from("?");
+    let mut model = String::new();
+    let mut sid = String::new();
     for (i, line) in BufReader::new(file).lines().enumerate() {
         let Ok(line) = line else { break };
         let first = i == 0;
@@ -71,9 +76,10 @@ fn scan_file(path: &Path, since_ms: i64, out: &mut UsageScan) {
         let ts = v.get("ts").and_then(Value::as_i64).unwrap_or(0);
         let body = v.get("body").unwrap_or(&Value::Null);
         if first {
-            if let Some(p) = body.get("provider").and_then(Value::as_str) {
-                provider = p.to_string();
-            }
+            let get = |k: &str| body.get(k).and_then(Value::as_str).map(str::to_string);
+            provider = get("provider").unwrap_or(provider);
+            model = get("model").unwrap_or_default();
+            sid = get("session_id").unwrap_or_default();
             continue;
         }
         if let Some(limits) = find_key(body, "remaining_limits") {
@@ -87,9 +93,13 @@ fn scan_file(path: &Path, since_ms: i64, out: &mut UsageScan) {
         }
         if let Some(u) = body.get("usage").filter(|u| u.is_object()) {
             let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+            let seq = v.get("seq").and_then(Value::as_u64).unwrap_or(i as u64);
             out.records.push(UsageRecord {
+                id: format!("{sid}:{seq}"),
                 ts,
                 provider: provider.clone(),
+                // The model that answered, when the reply says (it may differ from the start).
+                model: body.get("served_by").and_then(Value::as_str).map_or_else(|| model.clone(), str::to_string),
                 input: n("prompt_tokens"),
                 output: n("completion_tokens"),
             });
@@ -132,7 +142,7 @@ pub async fn usage_records(since_ms: i64) -> Result<UsageScan, String> {
 /// it never shows up in a real project's session list.
 #[tauri::command]
 pub fn plan_check_dir(app: AppHandle) -> Result<String, String> {
-    let dir: PathBuf = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("plan-check");
+    let dir: PathBuf = crate::portable::cache_dir(&app)?.join("plan-check");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.to_string_lossy().into_owned())
 }
@@ -189,9 +199,9 @@ mod tests {
         std::fs::write(
             &file,
             [
-                r#"{"kind":"session","ts":1000,"body":{"provider":"lumo","cwd":"/x"}}"#,
+                r#"{"seq":0,"kind":"session","ts":1000,"body":{"provider":"lumo","model":"m1","session_id":"s1","cwd":"/x"}}"#,
                 r#"{"kind":"user","ts":2000,"body":{"text":"hi"}}"#,
-                r#"{"kind":"assistant","ts":3000,"body":{"usage":{"prompt_tokens":10,"completion_tokens":5}}}"#,
+                r#"{"seq":2,"kind":"assistant","ts":3000,"body":{"served_by":"m2","usage":{"prompt_tokens":10,"completion_tokens":5}}}"#,
                 r#"{"kind":"assistant","ts":500,"body":{"usage":{"prompt_tokens":1,"completion_tokens":1}}}"#,
                 r#"{"kind":"assistant","ts":4000,"body":{"usage":{"prompt_tokens":2,"completion_tokens":3,"remaining_limits":{"max":7}}}}"#,
             ]
@@ -204,6 +214,9 @@ mod tests {
         assert_eq!(out.records.len(), 2);
         assert_eq!(out.records[0].provider, "lumo");
         assert_eq!(out.records[0].input, 10);
+        assert_eq!(out.records[0].id, "s1:2");
+        assert_eq!(out.records[0].model, "m2");
+        assert_eq!(out.records[1].model, "m1");
         assert_eq!(out.limits_ts, Some(4000));
         assert_eq!(out.limits.unwrap()["max"], 7);
     }

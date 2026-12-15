@@ -1,0 +1,23 @@
+Mindbench, portable version for Windows
+=======================================
+
+This file makes Mindbench portable: keep it next to mindbench.exe. Mindbench then
+keeps its settings, chats and sync state in the folder "data" next to it, so the
+whole folder can live on a USB stick or anywhere else, without installing.
+
+- Start: double-click mindbench.exe. Windows 10 and 11 have the WebView2 runtime
+  it needs; if Windows asks for it, get it from Microsoft (Evergreen runtime).
+- Lumo Code: install it on the computer (see Proton's instructions), or put
+  lumo.exe next to mindbench.exe. Mindbench looks there first.
+- Keys: API keys and the sync passphrase are NOT kept in this folder. They stay in
+  the Windows Credential Manager of each computer, so a lost stick gives away no
+  keys. On another computer, enter your sync passphrase in Settings and the keys
+  come over through your sync folder; or enter them again.
+- Updates: Mindbench tells you when there is a new version. Get the new zip and
+  replace mindbench.exe; leave the folder "data" where it is.
+- To stop being portable: delete this file. Mindbench then uses your Windows
+  profile, like the installed version.
+
+Mindbench is free software under the GNU GPL v3 or later (see LICENSE.txt).
+Source: https://github.com/wwoutt/mindbench
+It is not made by or affiliated with Proton.

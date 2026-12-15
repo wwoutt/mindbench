@@ -15,6 +15,7 @@ import { saveTextFile } from "../lib/bridge";
 import { aiLabel } from "../lib/fallback";
 import { aiChain, settings } from "../lib/settings";
 import { sync } from "../lib/sync";
+import { fits, routing, taskKinds, type TaskKind } from "../lib/tasks";
 
 const props = defineProps<{ agent: AgentConnection; session: SessionView; skills: SkillInfo[]; chat?: boolean }>();
 const emit = defineEmits<{ openUsage: [] }>();
@@ -80,6 +81,15 @@ function errorText(text: string) {
 }
 
 const chain = computed(() => aiChain(settings));
+
+/** Light or heavy work for this conversation, by hand; "" = guessed per message. */
+const taskKind = computed({
+  get: () => taskKinds[props.session.id] ?? "",
+  set: (v: TaskKind | "") => {
+    if (v) taskKinds[props.session.id] = v;
+    else delete taskKinds[props.session.id];
+  },
+});
 const switching = ref(false);
 
 /** Runs this conversation on another AI of the chain from here on. */
@@ -105,7 +115,7 @@ const saved = ref("");
 async function exportChat() {
   const md = toMarkdown(title.value, props.chat ? null : props.session.cwd, state.value.items, {
     you: t("exportYou"),
-    lumo: "Lumo",
+    lumo: aiLabel(props.agent.ai, "AI"),
     thought: t("thought"),
     tool: t("exportTool"),
     folder: t("exportFolder"),
@@ -124,7 +134,23 @@ async function send(text: string, attachments: Attachment[], mentions: string[])
   stick.value = true;
   const extra = promptBlocks(attachments, mentions, props.chat ? null : props.session.cwd);
   const shown = attachments.map((a) => ({ name: a.name, url: a.kind === "image" ? `data:${a.mimeType};base64,${a.data}` : undefined }));
-  await props.agent.prompt(props.session, text || t("seeAttachment"), extra, shown);
+  const say = text || t("seeAttachment");
+  if (props.session.planFirst && !props.chat) await props.agent.planFirst(props.session, say, extra, shown);
+  else await props.agent.prompt(props.session, say, extra, shown);
+}
+
+/** The AI that carries out a plan: the first one marked for light work (if any is
+ *  marked), else the one in use. */
+const planRunner = computed(() => {
+  const c = chain.value;
+  if (!routing(c)) return null;
+  const i = c.findIndex((e) => e.use === "light");
+  const e = c[i >= 0 ? i : c.findIndex((x) => fits(x, "light"))];
+  return e ? aiLabel(e, t("lumoSetting")) : null;
+});
+
+function togglePlanFirst() {
+  props.session.planFirst = !props.session.planFirst;
 }
 </script>
 
@@ -143,6 +169,21 @@ async function send(text: string, attachments: Attachment[], mentions: string[])
           <option v-for="(a, i) in chain" :key="i" :value="i">{{ i + 1 }}. {{ aiLabel(a, t("lumoSetting")) }}</option>
         </select>
       </label>
+      <select v-if="routing(chain)" v-model="taskKind" class="task-pick" :title="t('taskKind')" :aria-label="t('taskKind')">
+        <option value="">{{ t("taskKindAuto") }}</option>
+        <option value="light">{{ t("taskKindLight") }}</option>
+        <option value="heavy">{{ t("taskKindHeavy") }}</option>
+      </select>
+      <button
+        v-if="!chat"
+        class="btn small-btn"
+        :class="{ on: session.planFirst }"
+        :aria-pressed="!!session.planFirst"
+        :title="t(routing(chain) ? 'planFirstHint' : 'planFirstHintOne')"
+        @click="togglePlanFirst"
+      >
+        📋 {{ t("planFirst") }}
+      </button>
       <button v-if="!chat" class="btn small-btn" :class="{ on: showChanges }" title="Ctrl+J" @click="showChanges = !showChanges">
         {{ t("changes") }}<span v-if="changeCount" class="count">{{ changeCount }}</span>
       </button>
@@ -172,7 +213,9 @@ async function send(text: string, attachments: Attachment[], mentions: string[])
           <ToolCard
             v-else-if="it.type === 'tool'"
             :tool="it.tool"
+            :busy="session.busy || !!elsewhere"
             @answer="(o) => agent.answerPermission(session.id, it.tool.id, o)"
+            @allow-held="agent.allowHeldBack(session, it.tool)"
           />
           <div v-else-if="it.type === 'notice'" class="msg notice" :class="it.severity">
             <strong>{{ it.title }}</strong> <span v-if="it.description">{{ it.description }}</span>
@@ -182,6 +225,12 @@ async function send(text: string, attachments: Attachment[], mentions: string[])
         <div v-if="state.canSwitchAi && !session.busy" class="msg notice warning row">
           <span>{{ t("aiNextIs", { ai: aiLabel(chain[agent.aiIndex + 1] ?? chain[0], t("lumoSetting")) }) }}</span>
           <button class="btn primary small-btn" @click="nextAi">{{ t("aiNext") }} →</button>
+        </div>
+        <div v-if="session.planReady !== undefined && !session.busy && !chat" class="msg notice info row">
+          <span>{{ t("planReady") }}</span>
+          <button class="btn primary small-btn" :disabled="!!elsewhere" @click="agent.runPlan(session)">
+            ▶ {{ planRunner ? t("planRunWith", { ai: planRunner }) : t("planRunBtn") }}
+          </button>
         </div>
         <div v-if="session.busy && !lastIsAgentText" class="msg thinking"><span class="dots" />{{ t("thinking") }}</div>
       </div>

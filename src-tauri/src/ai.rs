@@ -21,7 +21,6 @@ use serde::Serialize;
 use serde_json::Value;
 use std::process::Stdio;
 
-pub(crate) const SERVICE: &str = "io.github.wwoutt.mindbench";
 
 /// Free AIs Lumo Code has no provider of its own for: (id, OpenAI-compatible base
 /// URL, key variable). Mindbench adds them to $LUMO_HOME/providers.json when they are
@@ -37,12 +36,28 @@ pub fn key_var(provider: &str) -> Option<&'static str> {
         "anthropic" => Some("ANTHROPIC_API_KEY"),
         "openai" => Some("OPENAI_API_KEY"),
         "openrouter" => Some("OPENROUTER_API_KEY"),
+        "magnitude" => Some("MAGNITUDE_API_KEY"),
         _ => EXTRA_PROVIDERS.iter().find(|p| p.0 == provider).map(|p| p.2),
     }
 }
 
 /// The providers whose key Mindbench can keep.
-pub(crate) const KEY_PROVIDERS: [&str; 5] = ["anthropic", "openai", "openrouter", "groq", "gemini"];
+pub(crate) const KEY_PROVIDERS: [&str; 6] = ["anthropic", "openai", "openrouter", "groq", "gemini", "magnitude"];
+
+/// Magnitude: a model server of your own (for example on a NAS), reached on your
+/// network or through a tunnel. Its address is yours, so it is set in Mindbench
+/// (`ai_set_url`), and its network key is kept like the other keys.
+/// "http://nas:10100", "https://ai.example.org/" or one with /inference/v1 already
+/// all become the OpenAI-compatible base: "<address>/inference/v1".
+pub(crate) fn magnitude_base(url: &str) -> Result<String, String> {
+    let u = url.trim().trim_end_matches('/');
+    let u = u.strip_suffix("/inference/v1").unwrap_or(u).trim_end_matches('/');
+    let rest = u.strip_prefix("https://").or_else(|| u.strip_prefix("http://")).ok_or("magnitude-bad-url")?;
+    if rest.is_empty() || rest.contains(|c: char| c.is_whitespace() || matches!(c, '?' | '#' | '@')) {
+        return Err("magnitude-bad-url".into());
+    }
+    Ok(format!("{u}/inference/v1"))
+}
 
 /// Makes sure Lumo Code knows `provider` when it is one Mindbench adds itself.
 pub(crate) fn ensure_provider(provider: &str) -> Result<(), String> {
@@ -78,24 +93,81 @@ fn add_provider(file: &std::path::Path, id: &str, url: &str, var: &str) -> Resul
     std::fs::rename(&tmp, file).map_err(|e| e.to_string())
 }
 
+/// Sets the address of a provider whose address is yours (Magnitude) in a
+/// providers.json. An entry under that name that Mindbench didn't make (another key
+/// variable) is left alone, like `add_provider` does.
+fn set_provider_url(file: &std::path::Path, id: &str, url: &str, var: &str) -> Result<(), String> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.to_string()),
+    };
+    if !text.trim().is_empty() {
+        let v: Value = serde_json::from_str(&text).map_err(|_| "providers-json-invalid")?;
+        if let Some(p) = v.get("providers").and_then(|p| p.get(id)) {
+            if p.get("api_key_env").and_then(Value::as_str) != Some(var) {
+                return Ok(());
+            }
+            if p.get("base_url").and_then(Value::as_str) == Some(url) {
+                return Ok(());
+            }
+            // Ours, with another address: take it out, then add it anew below.
+            let mut v = v;
+            v["providers"].as_object_mut().ok_or("providers-json-invalid")?.remove(id);
+            let tmp = file.with_extension("json.mindbench-new");
+            std::fs::write(&tmp, serde_json::to_string_pretty(&v).map_err(|e| e.to_string())? + "\n").map_err(|e| e.to_string())?;
+            if let Ok(meta) = std::fs::metadata(file) {
+                let _ = std::fs::set_permissions(&tmp, meta.permissions());
+            }
+            std::fs::rename(&tmp, file).map_err(|e| e.to_string())?;
+        }
+    }
+    add_provider(file, id, url, var)
+}
+
+/// Sets Magnitude's address for Lumo Code (in $LUMO_HOME/providers.json).
+#[tauri::command]
+pub async fn ai_set_url(provider: String, url: String) -> Result<(), String> {
+    if provider != "magnitude" {
+        return Err("no-url-for-provider".into());
+    }
+    let base = magnitude_base(&url)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        set_provider_url(&crate::lumo_home().ok_or("no-home")?.join("providers.json"), "magnitude", &base, "MAGNITUDE_API_KEY")
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The keyring entry of a provider's key for a person (people.rs). The first
+/// person of a sync folder (and everyone without one) keeps the plain name, so keys
+/// saved before stay theirs; the others get their space's name added. On one
+/// computer login, someone else's keys are then never used by mistake.
+pub(crate) fn key_account(provider: &str, person: &str) -> String {
+    if person.is_empty() {
+        provider.to_string()
+    } else {
+        format!("{provider}@{person}")
+    }
+}
+
+fn my_key_account(provider: &str) -> String {
+    key_account(provider, &crate::people::current_person())
+}
+
 /// Stores a key in the system keyring, without checking it.
 pub(crate) fn store_key(provider: &str, key: &str) -> Result<(), String> {
     key_var(provider).ok_or("no-key-for-provider")?;
-    let (p, k) = (provider.to_string(), key.to_string());
-    off_thread(move || keyring::Entry::new(SERVICE, &p).and_then(|e| e.set_password(&k))).map_err(|e| e.to_string())
-}
-
-/// Runs `f` on a thread of its own: the keyring's D-Bus client brings its own
-/// runtime, which mustn't start inside Tauri's.
-pub(crate) fn off_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    std::thread::spawn(f).join().expect("keyring thread")
+    crate::secrets::set(&my_key_account(provider), key)
 }
 
 pub(crate) fn stored_key(provider: &str) -> Option<String> {
     key_var(provider)?;
-    let p = provider.to_string();
-    off_thread(move || keyring::Entry::new(SERVICE, &p).ok()?.get_password().ok())
-        .filter(|k| !k.is_empty())
+    crate::secrets::get(&my_key_account(provider))
+}
+
+fn forget_key(provider: &str) -> Result<(), String> {
+    crate::secrets::delete(&my_key_account(provider))
 }
 
 /// The provider given with `--provider` in these `lumo` options, if any.
@@ -140,13 +212,27 @@ pub struct Models {
     note: Option<&'static str>,
 }
 
-/// Anthropic's model list (`GET /v1/models`) with this key.
-async fn anthropic_models(key: &str) -> Result<Vec<String>, String> {
-    // reqwest comes without a TLS crypto provider here (as for the updater): use ring.
+/// reqwest comes without a TLS crypto provider here (as for the updater): use ring.
+fn tls() {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
-    let res = reqwest::Client::new()
+}
+
+/// An https client. On the computer it trusts the system's certificates; on the
+/// phone (Android) it uses Mozilla's list built into the app, since reaching the
+/// system's there needs Android's own Java side.
+pub(crate) fn http_client() -> Result<reqwest::Client, String> {
+    tls();
+    let b = reqwest::Client::builder();
+    #[cfg(target_os = "android")]
+    let b = b.tls_certs_only(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|c| reqwest::Certificate::from_der(c).ok()));
+    b.build().map_err(|e| e.to_string())
+}
+
+/// Anthropic's model list (`GET /v1/models`) with this key.
+async fn anthropic_models(key: &str) -> Result<Vec<String>, String> {
+    let res = http_client()?
         .get("https://api.anthropic.com/v1/models?limit=1000")
         .header("x-api-key", key)
         .header("anthropic-version", "2023-06-01")
@@ -168,6 +254,30 @@ async fn anthropic_models(key: &str) -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
+/// Whether the stored OpenRouter key's account is on the free tier (never bought
+/// credits): its free models then allow 50 requests a day instead of 1,000.
+/// OpenRouter's own `GET /api/v1/key`; costs no request of the daily limit.
+/// None when there is no key or the answer doesn't say.
+#[tauri::command]
+pub async fn openrouter_free_tier() -> Result<Option<bool>, String> {
+    let Some(key) = tauri::async_runtime::spawn_blocking(|| stored_key("openrouter")).await.map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let res = http_client()?
+        .get("https://openrouter.ai/api/v1/key")
+        .bearer_auth(key)
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| format!("network: {e}"))?;
+    let status = res.status();
+    if !status.is_success() {
+        return Err(format!("HTTP {}", status.as_u16()));
+    }
+    let body: Value = res.json().await.unwrap_or(Value::Null);
+    Ok(body.pointer("/data/is_free_tier").and_then(Value::as_bool))
+}
+
 /// The models for `provider`, with `key` (or the stored key), and Mindbench's own
 /// way round for Anthropic (see the top of this file).
 async fn fetch_models(provider: String, key: Option<String>, lumo: Option<String>) -> Result<Models, String> {
@@ -187,8 +297,20 @@ async fn fetch_models(provider: String, key: Option<String>, lumo: Option<String
                 None => Ok(Models { models: KNOWN_CLAUDE.iter().map(|m| m.to_string()).collect(), note: Some("known-claude") }),
             }
         }
+        // No Lumo Code on this computer: ask the provider itself (chat.rs).
+        Err(e) if e == "lumo-not-found" && crate::chat::direct(&provider) => {
+            Ok(Models { models: crate::chat::direct_models(&provider, key).await?, note: None })
+        }
         Err(e) => Err(e),
     }
+}
+
+/// The address of a provider in Lumo Code's providers.json (Magnitude's, set with
+/// `ai_set_url`).
+pub(crate) fn provider_base(id: &str) -> Option<String> {
+    let text = std::fs::read_to_string(crate::lumo_home()?.join("providers.json")).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    v.get("providers")?.get(id)?.get("base_url")?.as_str().map(str::to_string)
 }
 
 /// `lumo models --json` for `provider` ("" = Lumo Code's own setting), with
@@ -248,25 +370,16 @@ pub async fn ai_set_key(provider: String, key: String, lumo: Option<String>) -> 
     }
     let key = key.trim().to_string();
     if key.is_empty() {
-        let p = provider;
-        tauri::async_runtime::spawn_blocking(move || {
-            off_thread(move || match keyring::Entry::new(SERVICE, &p).map(|e| e.delete_credential()) {
-                Ok(Ok(())) | Ok(Err(keyring::Error::NoEntry)) => Ok(()),
-                Ok(Err(e)) | Err(e) => Err(e.to_string()),
-            })
-        })
-        .await
-        .map_err(|e| e.to_string())??;
+        tauri::async_runtime::spawn_blocking(move || forget_key(&provider))
+            .await
+            .map_err(|e| e.to_string())??;
         return Ok(Models { models: vec![], note: None });
     }
     let models = fetch_models(provider.clone(), Some(key.clone()), lumo).await?;
     let p = provider.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        off_thread(move || keyring::Entry::new(SERVICE, &p).and_then(|e| e.set_password(&key)))
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| format!("keyring: {e}"))?;
+    tauri::async_runtime::spawn_blocking(move || store_key(&p, &key))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(models)
 }
 
@@ -342,6 +455,66 @@ mod tests {
             assert!(key_var(p).is_some(), "{p}");
         }
     }
+
+    #[test]
+    fn keys_are_kept_per_person() {
+        assert_eq!(key_account("groq", ""), "groq", "the first person keeps the keys saved before");
+        assert_eq!(key_account("groq", "a1b2c3d4e5f60718"), "groq@a1b2c3d4e5f60718");
+        let root = std::path::Path::new("/sync");
+        assert_eq!(crate::people::person_of(root, root), "");
+        assert_eq!(crate::people::person_of(root, &root.join("mindbench-people").join("a1b2c3d4e5f60718")), "a1b2c3d4e5f60718");
+    }
+
+    /// Two people on one computer login, with the real keyring but a throwaway
+    /// service name: run with `MINDBENCH_TEST_KEYRING=mindbench-test cargo test -- --ignored keys_per_person`.
+    #[test]
+    #[ignore]
+    fn keys_per_person_in_the_keyring() {
+        assert!(std::env::var("MINDBENCH_TEST_KEYRING").is_ok_and(|s| s != crate::secrets::SERVICE), "needs a throwaway keyring service");
+        let root = std::env::temp_dir().join(format!("mindbench-keys-{}", std::process::id()));
+        let anna = root.clone();
+        let bram = root.join("mindbench-people").join("0123456789abcdef");
+        crate::people::remember_space(&root, &anna).unwrap();
+        store_key("groq", "gsk_test_anna_not_real").unwrap();
+        crate::people::remember_space(&root, &bram).unwrap();
+        assert_eq!(stored_key("groq"), None, "Bram doesn't get Anna's key");
+        store_key("groq", "gsk_test_bram_not_real").unwrap();
+        assert_eq!(stored_key("groq").as_deref(), Some("gsk_test_bram_not_real"));
+        crate::people::remember_space(&root, &anna).unwrap();
+        assert_eq!(stored_key("groq").as_deref(), Some("gsk_test_anna_not_real"));
+        forget_key("groq").unwrap();
+        crate::people::remember_space(&root, &bram).unwrap();
+        forget_key("groq").unwrap();
+        crate::people::remember_space(&root, &anna).unwrap();
+        assert_eq!(crate::secrets::get("person"), None);
+    }
+
+    #[test]
+    fn magnitude_addresses() {
+        for (given, base) in [
+            ("http://192.168.1.10:10100", "http://192.168.1.10:10100/inference/v1"),
+            (" https://ai.example.org/ ", "https://ai.example.org/inference/v1"),
+            ("https://ai.example.org/inference/v1/", "https://ai.example.org/inference/v1"),
+        ] {
+            assert_eq!(magnitude_base(given).unwrap(), base);
+        }
+        for bad in ["", "192.168.1.10:10100", "ftp://x", "http://", "http://a b", "https://user@host"] {
+            assert_eq!(magnitude_base(bad).unwrap_err(), "magnitude-bad-url", "{bad}");
+        }
+        let dir = std::env::temp_dir().join(format!("mb-mag-{}", std::process::id()));
+        let file = dir.join("providers.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        set_provider_url(&file, "magnitude", "http://a/inference/v1", "MAGNITUDE_API_KEY").unwrap();
+        set_provider_url(&file, "magnitude", "https://b/inference/v1", "MAGNITUDE_API_KEY").unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(v["providers"]["magnitude"]["base_url"], "https://b/inference/v1");
+        // One set up by hand (its own key, headers) stays as it is.
+        std::fs::write(&file, r#"{"providers":{"magnitude":{"base_url":"https://mine/inference/v1","api_key":"x"}}}"#).unwrap();
+        set_provider_url(&file, "magnitude", "http://c/inference/v1", "MAGNITUDE_API_KEY").unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(v["providers"]["magnitude"]["base_url"], "https://mine/inference/v1");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
 
 #[cfg(test)]
@@ -350,13 +523,10 @@ mod keyring_check {
     #[test]
     #[ignore]
     fn keyring_round_trip() {
-        let got = super::off_thread(|| {
-            let e = keyring::Entry::new("io.github.wwoutt.mindbench.test", "check").unwrap();
-            e.set_password("not-a-real-key").unwrap();
-            let v = e.get_password().unwrap();
-            e.delete_credential().unwrap();
-            v
-        });
-        assert_eq!(got, "not-a-real-key");
+        crate::secrets::set("test-check", "not-a-real-key").unwrap();
+        let got = crate::secrets::get("test-check");
+        crate::secrets::delete("test-check").unwrap();
+        assert_eq!(got.as_deref(), Some("not-a-real-key"));
+        assert_eq!(crate::secrets::get("test-check"), None);
     }
 }

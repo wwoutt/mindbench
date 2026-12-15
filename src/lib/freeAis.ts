@@ -12,7 +12,8 @@
 //
 // Free limits change often. Each entry says where they come from and when they were
 // checked; `null` means the provider doesn't publish a number (it shows yours in its
-// console). Checked 2026-12-14 on the providers' own pages.
+// console). Checked 2026-12-14 on the providers' own pages. These are only where the
+// limits start: limits.ts learns your account's own and those win.
 
 export interface FreeLimits {
   /** Requests per minute. */
@@ -38,6 +39,8 @@ export interface FreeAi {
   keyPage?: string;
   /** Free models with their limits. Empty: any model, limited only by this computer. */
   models: FreeModel[];
+  /** The limits count per model (Groq, Gemini), or for all free models together (OpenRouter). */
+  perModel: boolean;
   /** When the daily limits start over. */
   resets: "utc-midnight" | "pacific-midnight" | "rolling" | "none";
   /** Whether the provider may use what you send to train or improve its products. */
@@ -57,6 +60,7 @@ export const FREE_AIS: FreeAi[] = [
     provider: "lumo",
     name: "Lumo (Proton)",
     models: [],
+    perModel: false,
     resets: "rolling",
     trainsOnFree: false,
     source: "Lumo Code reports the limits of your plan itself (src/lib/usage.ts reads them)",
@@ -71,6 +75,7 @@ export const FREE_AIS: FreeAi[] = [
       { id: "openai/gpt-oss-20b", limits: groqFree },
       { id: "qwen/qwen3.8-27b", limits: groqFree },
     ],
+    perModel: true,
     resets: "rolling",
     trainsOnFree: false,
     source: "https://console.groq.com/docs/rate-limits (Free Plan Limits)",
@@ -82,6 +87,7 @@ export const FREE_AIS: FreeAi[] = [
     keyPage: "https://openrouter.ai/keys",
     // Any model whose id ends in ":free"; the list changes, so it is fetched.
     models: [{ id: "*:free", limits: openrouterFree }],
+    perModel: false,
     resets: "utc-midnight",
     trainsOnFree: false,
     source: "https://openrouter.ai/docs/api/reference/limits",
@@ -92,15 +98,26 @@ export const FREE_AIS: FreeAi[] = [
     name: "Google Gemini",
     keyPage: "https://aistudio.google.com/apikey",
     models: [{ id: "*", limits: unpublished }],
+    perModel: true,
     resets: "pacific-midnight",
     trainsOnFree: true,
     source: "https://ai.google.dev/gemini-api/docs/rate-limits (limits per model, shown in AI Studio)",
     note: "Google may use what you send on the free tier to improve its products: not for private code.",
   },
   {
+    provider: "magnitude",
+    name: "Magnitude (your own server, for example on a NAS)",
+    models: [],
+    perModel: false,
+    resets: "none",
+    trainsOnFree: false,
+    source: "Runs on your own server: https://docs.magnitude.dev",
+  },
+  {
     provider: "ollama",
     name: "Ollama (on this computer)",
     models: [],
+    perModel: false,
     resets: "none",
     trainsOnFree: false,
     source: "Runs locally",
@@ -109,6 +126,7 @@ export const FREE_AIS: FreeAi[] = [
     provider: "lmstudio",
     name: "LM Studio (on this computer)",
     models: [],
+    perModel: false,
     resets: "none",
     trainsOnFree: false,
     source: "Runs locally",

@@ -1,0 +1,465 @@
+<!-- Mindbench. Copyright (C) 2026 wwoutt. GPL-3.0-or-later. -->
+<!-- The phone app (phase 4, step 6). Lumo Code doesn't run on a phone, so this is a
+     chat app of its own that talks to the free AIs directly (src/mobile/phone.ts,
+     src-tauri/src/chat.rs). Screens: the chats, one chat, the AIs, and the computer's
+     conversations (read from the sync folder) with one of them. -->
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { call, openExternal } from "./lib/bridge";
+import { aiLabel, PROVIDER_NAMES, type AiEntry } from "./lib/fallback";
+import { freeAi, freeLimits } from "./lib/freeAis";
+import { t } from "./lib/i18n";
+import { allRecords, limitState } from "./lib/limits";
+import {
+  browseComputer, continueOnPhone, deleteChat, newChat, phone, PHONE_PROVIDERS, pullFromComputer, readComputer, searchComputer, send, startPulling, stop, urlFor,
+  type ComputerHit, type PhoneChat,
+} from "./mobile/phone";
+import type { Remote, Step } from "./lib/sync";
+import Markdown from "./components/Markdown.vue";
+
+type Screen = { name: "chats" } | { name: "chat"; id: string } | { name: "ais" } | { name: "computer" } | { name: "conv"; conv: Remote };
+const screen = ref<Screen>(phone.chain.length ? { name: "chats" } : { name: "ais" });
+
+const chat = computed<PhoneChat | undefined>(() => {
+  const s = screen.value;
+  return s.name === "chat" ? phone.chats.find((c) => c.id === s.id) : undefined;
+});
+
+function openNew() {
+  screen.value = { name: "chat", id: newChat().id };
+}
+
+// --- one chat -------------------------------------------------------------------
+
+const draft = ref("");
+const list = ref<HTMLElement | null>(null);
+
+async function submit() {
+  const text = draft.value.trim();
+  if (!text || !chat.value || phone.busy[chat.value.id]) return;
+  draft.value = "";
+  await send(chat.value, text);
+}
+
+watch(
+  () => chat.value?.messages.map((m) => m.content.length).join(","),
+  () => nextTick(() => list.value?.scrollTo({ top: list.value.scrollHeight })),
+);
+
+function back() {
+  // A chat with nothing in it isn't kept.
+  if (chat.value && !chat.value.messages.length) deleteChat(chat.value.id);
+  screen.value = { name: "chats" };
+}
+
+function removeChat(c: PhoneChat) {
+  if (!confirm(t("mobileDeleteChat"))) return;
+  deleteChat(c.id);
+  screen.value = { name: "chats" };
+}
+
+// --- the AIs --------------------------------------------------------------------
+
+interface Adding {
+  provider: string;
+  key: string;
+  models: string[];
+  model: string;
+  error: string;
+  checking: boolean;
+}
+const adding = ref<Adding | null>(null);
+
+async function startAdd(provider: string) {
+  adding.value = { provider, key: "", models: [], model: "", error: "", checking: true };
+  // A key already on the phone (and for Magnitude an address): straight to the models.
+  if ((provider !== "magnitude" || urlFor(provider)) && (await call<boolean>("ai_has_key", { provider }).catch(() => false))) {
+    await loadModels(() => call<string[]>("chat_models", { provider, url: urlFor(provider) }));
+  } else adding.value.checking = false;
+}
+
+async function loadModels(get: () => Promise<string[]>) {
+  const a = adding.value!;
+  a.checking = true;
+  a.error = "";
+  try {
+    a.models = sortModels(a.provider, await get());
+    a.model = a.models[0] ?? "";
+  } catch (e) {
+    a.error = explain(e);
+  } finally {
+    a.checking = false;
+  }
+}
+
+/** The free models first, with their limits known; for OpenRouter only its free ones. */
+function sortModels(provider: string, ids: string[]): string[] {
+  const list = provider === "openrouter" ? ids.filter((m) => m.endsWith(":free")) : ids;
+  const known = (m: string) => (freeAi(provider)?.models.some((x) => x.id === m) ? 0 : 1);
+  return [...list].sort((a, b) => known(a) - known(b) || a.localeCompare(b));
+}
+
+function saveKey() {
+  const a = adding.value!;
+  const key = a.key;
+  a.key = "";
+  void loadModels(() => call<string[]>("chat_set_key", { provider: a.provider, key, url: urlFor(a.provider) }));
+}
+
+function addAi() {
+  const a = adding.value!;
+  if (!a.model) return;
+  phone.chain.push({ provider: a.provider, model: a.model });
+  adding.value = null;
+}
+
+function moveUp(i: number) {
+  if (i > 0) [phone.chain[i - 1], phone.chain[i]] = [phone.chain[i], phone.chain[i - 1]];
+}
+
+/** "12 of 100 today", or what is known. */
+function usedText(e: AiEntry): string {
+  const s = limitState(e.provider, e.model, allRecords());
+  if (!s) return "";
+  if (s.hit) return t("limitUsedUpNow");
+  return s.limit.rpd ? t("mobileUsedOf", { n: s.used.rpd, max: s.limit.rpd }) : t("mobileUsed", { n: s.used.rpd });
+}
+
+function modelNote(provider: string, m: string): string {
+  const l = freeLimits(provider, m);
+  return l?.rpd ? ` · ${t("aiFreePerDay", { n: l.rpd })}` : "";
+}
+
+// --- from the computer (step 6c) -------------------------------------------------
+
+const ERRORS: Record<string, Parameters<typeof t>[0]> = {
+  "sync-missing": "syncMissing",
+  "sync-not-absolute": "syncNotAbsolute",
+  "sync-wrong-passphrase": "mobileWrongPassphrase",
+  "sync-bad-file": "shareBadFile",
+  "sync-no-passphrase": "mobileWrongPassphrase",
+  "sync-no-file": "mobileNoShareFile",
+  "magnitude-bad-url": "magnitudeBadUrl",
+};
+const explain = (e: unknown) => {
+  const code = String(e).replace(/^Error: /, "");
+  if (/\b421\b|invalid host header/i.test(code)) return t("magnitudeHost");
+  return ERRORS[code] ? t(ERRORS[code]) : code;
+};
+
+const access = ref(true);
+const found = ref<string[] | null>(null);
+const pass = ref("");
+const pulling = ref(false);
+const pullError = ref("");
+const pullNote = ref("");
+/** The passphrase is asked the first time, and again when the kept one no longer fits. */
+const askPass = computed(() => !phone.computer.from || pullError.value === t("mobileWrongPassphrase"));
+
+async function checkAccess() {
+  access.value = await call<boolean>("phone_files_access").catch(() => false);
+  if (access.value && found.value === null) await findFolders();
+}
+
+async function findFolders() {
+  found.value = await call<string[]>("phone_find_sync").catch(() => []);
+  if (!phone.computer.dir && found.value.length) phone.computer.dir = found.value[0];
+}
+
+async function pull() {
+  pulling.value = true;
+  pullError.value = pullNote.value = "";
+  try {
+    const added = await pullFromComputer(pass.value || undefined);
+    pass.value = "";
+    pullNote.value = t("mobilePulled", { n: added });
+  } catch (e) {
+    pullError.value = explain(e);
+  } finally {
+    pulling.value = false;
+  }
+}
+
+onMounted(() => {
+  void checkAccess();
+  startPulling();
+  // Back from Android's settings page: look again.
+  document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && void checkAccess());
+});
+
+// --- the computer's conversations (step 6d) --------------------------------------
+
+const convs = ref<Remote[] | null>(null);
+const hits = ref<ComputerHit[] | null>(null);
+const query = ref("");
+const loading = ref(false);
+const convError = ref("");
+const steps = ref<Step[] | null>(null);
+
+function fail(e: unknown) {
+  const code = String(e).replace(/^Error: /, "");
+  convError.value = code === "sync-no-vault" ? t("mobileNoVault") : explain(code);
+}
+
+async function openComputer() {
+  screen.value = { name: "computer" };
+  convError.value = "";
+  if (!phone.computer.from) return;
+  loading.value = true;
+  try {
+    convs.value = await browseComputer();
+  } catch (e) {
+    fail(e);
+  } finally {
+    loading.value = false;
+  }
+}
+
+let searchTimer = 0;
+watch(query, (q) => {
+  clearTimeout(searchTimer);
+  if (q.trim().length < 2) return void (hits.value = null);
+  searchTimer = window.setTimeout(async () => {
+    try {
+      hits.value = await searchComputer(q);
+    } catch (e) {
+      fail(e);
+    }
+  }, 300);
+});
+
+async function openConv(conv: Remote) {
+  screen.value = { name: "conv", conv };
+  steps.value = null;
+  convError.value = "";
+  try {
+    steps.value = await readComputer(conv.id);
+  } catch (e) {
+    fail(e);
+  }
+}
+
+function openHit(h: ComputerHit) {
+  const conv = convs.value?.find((c) => c.id === h.remote?.id);
+  if (conv) void openConv(conv);
+}
+
+function goOn() {
+  const s = screen.value;
+  if (s.name !== "conv" || !steps.value) return;
+  screen.value = { name: "chat", id: continueOnPhone(s.conv, steps.value).id };
+}
+
+const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+</script>
+
+<template>
+  <main class="m-app">
+    <!-- the chats -->
+    <section v-if="screen.name === 'chats'" class="m-screen">
+      <header class="m-bar">
+        <img src="/mindbench.svg" alt="" class="m-logo" />
+        <h1>Mindbench</h1>
+        <button class="btn" @click="screen = { name: 'ais' }">{{ t("mobileAis") }}</button>
+      </header>
+      <div class="m-scroll">
+        <button class="btn primary m-wide" :disabled="!phone.chain.length" @click="openNew">{{ t("mobileNewChat") }}</button>
+        <button v-if="phone.computer.from" class="btn m-wide" @click="openComputer">{{ t("mobileComputer") }}</button>
+        <p v-if="!phone.chain.length" class="hint">{{ t("mobileNoAis") }}</p>
+        <p v-else-if="!phone.chats.length" class="hint">{{ t("mobileNoChats") }}</p>
+        <div v-for="c in phone.chats" :key="c.id" class="m-item" role="button" tabindex="0" @click="screen = { name: 'chat', id: c.id }">
+          <div class="m-item-title">{{ c.title || t("mobileNewChat") }}</div>
+          <div class="muted small">{{ time(c.updated) }}</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- one chat -->
+    <section v-else-if="screen.name === 'chat' && chat" class="m-screen">
+      <header class="m-bar">
+        <button class="icon-btn" :aria-label="t('mobileBack')" @click="back">‹</button>
+        <div class="m-bar-title">{{ chat.title || t("mobileNewChat") }}</div>
+        <button v-if="chat.messages.length" class="icon-btn" :aria-label="t('remove')" @click="removeChat(chat)">🗑</button>
+      </header>
+      <div ref="list" class="m-scroll m-msgs">
+        <p v-if="!chat.messages.length" class="hint">{{ t("mobileChatHint", { ai: phone.chain[0] ? aiLabel(phone.chain[0]) : "" }) }}</p>
+        <div v-for="(m, i) in chat.messages" :key="i" class="m-msg" :class="m.role">
+          <div v-if="m.role === 'assistant'" class="muted small">{{ m.ai }}</div>
+          <Markdown v-if="m.role === 'assistant'" :text="m.content || '…'" />
+          <div v-else class="m-text">{{ m.content }}</div>
+        </div>
+      </div>
+      <form class="m-compose" @submit.prevent="submit">
+        <textarea v-model="draft" rows="2" :placeholder="t('mobileAsk')" />
+        <button v-if="phone.busy[chat.id]" type="button" class="btn" @click="stop(chat)">{{ t("mobileStop") }}</button>
+        <button v-else type="submit" class="btn primary" :disabled="!draft.trim()">{{ t("mobileSend") }}</button>
+      </form>
+    </section>
+
+    <!-- the computer's conversations -->
+    <section v-else-if="screen.name === 'computer'" class="m-screen">
+      <header class="m-bar">
+        <button class="icon-btn" :aria-label="t('mobileBack')" @click="screen = { name: 'chats' }">‹</button>
+        <div class="m-bar-title">{{ t("mobileComputer") }}</div>
+      </header>
+      <div class="m-scroll">
+        <p v-if="!phone.computer.from" class="hint">{{ t("mobileComputerSetup") }}</p>
+        <template v-else>
+          <p class="hint">{{ t("mobileComputerIntro") }}</p>
+          <input v-model="query" class="m-search" type="search" :placeholder="t('mobileComputerSearch')" />
+          <p v-if="loading" class="muted small">{{ t("aiChecking") }}</p>
+          <p v-if="convError" class="bad small">{{ convError }}</p>
+          <template v-if="hits">
+            <div v-for="h in hits" :key="h.remote?.id" class="m-item" role="button" tabindex="0" @click="openHit(h)">
+              <div class="m-item-title">{{ h.title }}</div>
+              <div class="small">{{ h.snippet }}</div>
+              <div class="muted small">{{ h.remote?.name }} · {{ h.remote?.device }} · {{ time(h.ts) }}</div>
+            </div>
+            <p v-if="!hits.length" class="hint">{{ t("mobileComputerNone") }}</p>
+          </template>
+          <template v-else-if="convs">
+            <div v-for="c in convs" :key="c.id" class="m-item" role="button" tabindex="0" @click="openConv(c)">
+              <div class="m-item-title">{{ c.title || c.name }}</div>
+              <div class="muted small">{{ c.name }} · {{ c.device }} · {{ time(c.ts) }}</div>
+            </div>
+            <p v-if="!convs.length && !convError" class="hint">{{ t("mobileComputerNone") }}</p>
+          </template>
+        </template>
+      </div>
+    </section>
+
+    <!-- one of the computer's conversations, to read -->
+    <section v-else-if="screen.name === 'conv'" class="m-screen">
+      <header class="m-bar">
+        <button class="icon-btn" :aria-label="t('mobileBack')" @click="screen = { name: 'computer' }">‹</button>
+        <div class="m-bar-title">{{ screen.conv.title || screen.conv.name }}</div>
+      </header>
+      <div class="m-scroll m-msgs">
+        <p class="muted small">{{ screen.conv.name }} · {{ screen.conv.device }} · {{ time(screen.conv.ts) }}</p>
+        <p v-if="convError" class="bad small">{{ convError }}</p>
+        <p v-else-if="!steps" class="muted small">{{ t("aiChecking") }}</p>
+        <template v-for="(st, i) in steps ?? []" :key="i">
+          <div v-if="st.kind === 'user'" class="m-msg user"><div class="m-text">{{ st.text }}</div></div>
+          <div v-else-if="st.kind === 'assistant' && st.text.trim()" class="m-msg assistant"><Markdown :text="st.text" /></div>
+          <div v-else-if="st.kind === 'tool' || st.tools.length" class="muted small">🔧 {{ st.tools.join(", ") || st.text }}</div>
+        </template>
+      </div>
+      <div class="m-compose">
+        <button class="btn primary m-wide" :disabled="!steps?.length || !phone.chain.length" @click="goOn">{{ t("mobileContinue") }}</button>
+      </div>
+    </section>
+
+    <!-- the AIs -->
+    <section v-else class="m-screen">
+      <header class="m-bar">
+        <button v-if="phone.chain.length" class="icon-btn" :aria-label="t('mobileBack')" @click="screen = { name: 'chats' }">‹</button>
+        <img v-else src="/mindbench.svg" alt="" class="m-logo" />
+        <div class="m-bar-title">{{ t("mobileAis") }}</div>
+      </header>
+      <div class="m-scroll">
+        <p class="hint">{{ t("mobileAisIntro") }}</p>
+        <div v-for="(e, i) in phone.chain" :key="`${e.provider}/${e.model}`" class="m-item">
+          <div class="m-row">
+            <span class="m-item-title grow">{{ i + 1 }}. {{ aiLabel(e) }}</span>
+            <button class="icon-btn" :disabled="i === 0" :aria-label="t('aiUp')" @click="moveUp(i)">↑</button>
+            <button class="icon-btn" :aria-label="t('remove')" @click="phone.chain.splice(i, 1)">×</button>
+          </div>
+          <div class="muted small">{{ usedText(e) }}</div>
+        </div>
+
+        <div v-if="adding" class="m-item">
+          <div class="m-item-title">{{ PROVIDER_NAMES[adding.provider] }}</div>
+          <p v-if="freeAi(adding.provider)?.trainsOnFree" class="warning small">{{ t("aiTrainsOnFree", { name: PROVIDER_NAMES[adding.provider] }) }}</p>
+          <template v-if="!adding.models.length">
+            <template v-if="adding.provider === 'magnitude'">
+              <p class="small">{{ t("aiServerAsk", { name: "Magnitude" }) }}</p>
+              <p class="hint">{{ t("mobileServerHint") }}</p>
+              <input v-model.trim="phone.computer.magnitudeUrl" type="url" autocomplete="off" spellcheck="false" :placeholder="t('aiServerUrl')" />
+            </template>
+            <p v-else class="small">
+              {{ t("aiFreeKey", { name: PROVIDER_NAMES[adding.provider] }) }}
+              <a v-if="freeAi(adding.provider)?.keyPage" href="#" @click.prevent="openExternal(freeAi(adding.provider)!.keyPage!)">{{ t("mobileGetKey") }}</a>
+            </p>
+            <input v-model="adding.key" type="password" autocomplete="off" :placeholder="adding.provider === 'magnitude' ? t('aiServerKey') : t('mobileKey')" />
+            <div class="m-row">
+              <button class="btn primary" :disabled="!adding.key.trim() || adding.checking || (adding.provider === 'magnitude' && !phone.computer.magnitudeUrl)" @click="saveKey">{{ adding.checking ? t("aiChecking") : t("mobileKeySave") }}</button>
+              <button class="btn" @click="adding = null">{{ t("cancel") }}</button>
+            </div>
+          </template>
+          <template v-else>
+            <p class="ok small">{{ t("mobileKeyStored") }}</p>
+            <select v-model="adding.model">
+              <option v-for="m in adding.models" :key="m" :value="m">{{ m }}{{ modelNote(adding.provider, m) }}</option>
+            </select>
+            <div class="m-row">
+              <button class="btn primary" :disabled="!adding.model" @click="addAi">{{ t("mobileAddAi") }}</button>
+              <button class="btn" @click="adding = null">{{ t("cancel") }}</button>
+            </div>
+          </template>
+          <p v-if="adding.error" class="bad small">{{ adding.error }}</p>
+        </div>
+
+        <template v-else>
+          <div class="m-label">{{ t("mobileAddAi") }}</div>
+          <div class="m-row wrap">
+            <button v-for="p in PHONE_PROVIDERS" :key="p" class="btn" @click="startAdd(p)">{{ PROVIDER_NAMES[p] }}</button>
+          </div>
+        </template>
+        <p class="hint">{{ t("mobileKeysNote") }}</p>
+
+        <div class="m-label">{{ t("mobileFromPc") }}</div>
+        <div class="m-item">
+          <p class="small">{{ t("mobileFromPcIntro") }}</p>
+          <template v-if="!access">
+            <p class="small">{{ t("mobileAccessWhy") }}</p>
+            <button class="btn primary" @click="call('phone_files_ask')">{{ t("mobileAccessAsk") }}</button>
+          </template>
+          <template v-else>
+            <select v-if="found?.length" v-model="phone.computer.dir">
+              <option v-for="d in found" :key="d" :value="d">{{ d }}</option>
+            </select>
+            <p v-else-if="found && !phone.computer.from" class="small warning">{{ t("mobileNoSyncFolder") }}</p>
+            <input v-model.trim="phone.computer.dir" type="text" autocomplete="off" :placeholder="t('mobileSyncFolder')" />
+            <input v-if="askPass" v-model="pass" type="password" autocomplete="off" :placeholder="t('mobilePassphrase')" />
+            <div class="m-row wrap">
+              <button class="btn primary" :disabled="!phone.computer.dir || (askPass && !pass) || pulling" @click="pull">
+                {{ pulling ? t("aiChecking") : t("mobilePull") }}
+              </button>
+              <button class="btn" @click="findFolders">{{ t("mobileFind") }}</button>
+            </div>
+            <p v-if="phone.computer.from" class="muted small">{{ t("mobilePulledFrom", { from: phone.computer.from, when: time(phone.computer.ts) }) }}</p>
+            <p v-if="pullNote" class="ok small">{{ pullNote }}</p>
+            <p v-if="pullError" class="bad small">{{ pullError }}</p>
+          </template>
+        </div>
+      </div>
+    </section>
+  </main>
+</template>
+
+<style scoped>
+.m-app { height: 100%; display: flex; flex-direction: column; }
+.m-screen { display: flex; flex-direction: column; height: 100%; padding-top: env(safe-area-inset-top); }
+.m-bar { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.m-bar h1 { font-size: 20px; margin: 0; flex: 1; }
+.m-bar-title { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-logo { width: 28px; height: 28px; }
+.m-scroll { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.m-wide { width: 100%; padding: 12px; font-size: 16px; }
+.m-item { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.m-item-title { font-weight: 600; }
+.m-row { display: flex; gap: 8px; align-items: center; }
+.m-row.wrap { flex-wrap: wrap; }
+.m-label { font-weight: 600; margin-top: 6px; }
+.grow { flex: 1; }
+.m-item input, .m-item select { width: 100%; font-size: 16px; padding: 10px; box-sizing: border-box; }
+.m-msgs { gap: 12px; }
+.m-msg.user { align-self: flex-end; background: var(--panel-2); border-radius: 14px; padding: 10px 12px; max-width: 85%; }
+.m-msg.assistant { max-width: 100%; overflow-x: auto; }
+.m-msg.notice { color: var(--accent); font-size: 13px; }
+.m-text { white-space: pre-wrap; }
+.m-search { width: 100%; font-size: 16px; padding: 10px; box-sizing: border-box; }
+.m-compose { display: flex; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); align-items: flex-end; }
+.m-compose textarea { flex: 1; font-size: 16px; padding: 10px; resize: none; }
+.icon-btn { font-size: 20px; min-width: 40px; min-height: 40px; }
+</style>

@@ -3,16 +3,22 @@
 
 import { reactive, watch } from "vue";
 import type { AiEntry } from "./fallback";
+import type { TaskUse } from "./tasks";
 
 export interface Settings {
   provider: string;
   model: string;
   privacy: boolean;
+  /** Ask before risky actions, in every mode (guard.rs). */
+  guard: boolean;
   localOnly: boolean;
   webSearch: boolean;
   reasoning: boolean;
   fullReplies: boolean;
   lumoPath: string;
+  /** Which engine runs chats and Code on this device: Lumo Code when it's found
+   *  ("auto"), always Lumo Code, or always Mindbench's own (direct.ts). Not shared. */
+  engine: "auto" | "lumo" | "mindbench";
   /** Own token budgets for the usage bars; 0 = none. */
   dailyBudget: number;
   weeklyBudget: number;
@@ -20,6 +26,8 @@ export interface Settings {
   autoUpdate: boolean;
   /** Desktop notification when a long task ends or Lumo asks, while the app is in the background. */
   notify: boolean;
+  /** What the main AI is for when routing by task (tasks.ts). */
+  mainUse: TaskUse;
   /** Backup AIs, in order, used when the main AI (provider, model) runs out. */
   backups: AiEntry[];
   /** Switch to the next AI by itself; off: show a button instead. */
@@ -30,28 +38,35 @@ export interface Settings {
   deviceName: string;
   /** Projects from other devices linked to a folder here by hand: project key → folder. */
   projectLinks: Record<string, string>;
+  /** Where your Magnitude model server is ("http://nas:10100" or a tunnel's https
+   *  address); "" = not set up. See ai.rs magnitude_base. */
+  magnitudeUrl: string;
 }
 
-export const PROVIDERS = ["", "lumo", "anthropic", "openai", "openrouter", "groq", "gemini", "ollama", "lmstudio", "mock"];
+export const PROVIDERS = ["", "lumo", "anthropic", "openai", "openrouter", "groq", "gemini", "magnitude", "ollama", "lmstudio", "mock"];
 
 const defaults: Settings = {
   provider: "",
   model: "",
   privacy: false,
+  guard: true,
   localOnly: false,
   webSearch: false,
   reasoning: false,
   fullReplies: false,
   lumoPath: "",
+  engine: "auto",
   dailyBudget: 0,
   weeklyBudget: 0,
   autoUpdate: true,
   notify: true,
+  mainUse: "all",
   backups: [],
   autoSwitch: true,
   syncDir: "",
   deviceName: "",
   projectLinks: {},
+  magnitudeUrl: "",
 };
 
 function load<T>(key: string, fallback: T): T {
@@ -71,7 +86,7 @@ export function saveSettings() {
 
 /** The main AI and then the backups, in the order they are tried. */
 export function aiChain(s: Settings): AiEntry[] {
-  return [{ provider: s.provider, model: s.model }, ...s.backups.filter((b) => b.provider)];
+  return [{ provider: s.provider, model: s.model, use: s.mainUse }, ...s.backups.filter((b) => b.provider)];
 }
 
 /** The `lumo` options that go before `acp`, and the environment, for these
@@ -86,6 +101,8 @@ export function agentLaunch(s: Settings, ai: AiEntry = { provider: s.provider, m
   if (s.fullReplies) args.push("--full-replies");
   const env: Record<string, string> = {};
   if (s.localOnly) env.LUMO_NO_SYNC = "true";
+  // The guard's hook only acts in Lumo Code processes started with this.
+  env.MINDBENCH_GUARD = s.guard ? "1" : "0";
   return { args, env };
 }
 

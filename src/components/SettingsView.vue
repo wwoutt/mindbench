@@ -1,5 +1,6 @@
 <!-- Mindbench. Copyright (C) 2026 wwoutt. GPL-3.0-or-later. -->
 <script setup lang="ts">
+import { guardState } from "../lib/guard";
 import { onMounted, ref } from "vue";
 import { call } from "../lib/bridge";
 import { restartAll } from "../lib/agent";
@@ -43,6 +44,9 @@ onMounted(check);
     <AiChain />
 
     <div class="card">
+      <label class="check"><input v-model="settings.guard" type="checkbox" /> 🛡 {{ t("guard") }}</label>
+      <p class="muted small">{{ t("guardHint") }}</p>
+      <p v-if="guardState.error" class="error small">{{ t("guardError", { e: guardState.error }) }}</p>
       <label class="check"><input v-model="settings.localOnly" type="checkbox" /> {{ t("localOnly") }}</label>
       <label class="check"><input v-model="settings.privacy" type="checkbox" /> {{ t("privacy") }}</label>
       <label class="check"><input v-model="settings.webSearch" type="checkbox" /> {{ t("webSearch") }}</label>
@@ -59,6 +63,15 @@ onMounted(check);
         <input v-model="settings.lumoPath" placeholder="~/.local/bin/lumo" @change="check" />
       </label>
       <p class="hint" :class="found ? 'ok' : 'bad'">{{ found ? `${t("lumoFound")}: ${found}` : t("lumoMissing") }}</p>
+      <label class="field">
+        <span>{{ t("engineChoice") }}</span>
+        <select v-model="settings.engine" @change="saveSettings()">
+          <option value="auto">{{ t("engineAuto") }}</option>
+          <option value="lumo">{{ t("engineLumo") }}</option>
+          <option value="mindbench">{{ t("engineMindbench") }}</option>
+        </select>
+      </label>
+      <p class="muted small">{{ t("engineChoiceHint") }}</p>
       <label class="field">
         <span>{{ t("language") }}</span>
         <select :value="lang" @change="setLang(($event.target as HTMLSelectElement).value as Lang)">
@@ -84,6 +97,10 @@ onMounted(check);
             <p class="muted small">{{ t("installing") }} {{ updates.progress !== null ? Math.round(updates.progress * 100) + "%" : "" }}</p>
             <div class="limit-track"><div class="limit-fill" :style="{ width: Math.max((updates.progress ?? 0) * 100, 3) + '%' }" /></div>
           </div>
+          <template v-else-if="updates.portable">
+            <p class="muted small">{{ t("updatePortable") }}</p>
+            <button class="btn primary" @click="installUpdate">{{ t("updateDownload") }}</button>
+          </template>
           <button v-else class="btn primary" @click="installUpdate">{{ t("updateNow") }}</button>
         </div>
         <div class="row">

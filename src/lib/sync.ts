@@ -10,6 +10,7 @@
 
 import { reactive } from "vue";
 import { call } from "./bridge";
+import { shareLimits } from "./limits";
 import { projects, saveSettings, settings, type Settings } from "./settings";
 import { agents, restartAll, turnHooks, type SessionView } from "./agent";
 import { modelLists } from "./ai";
@@ -75,13 +76,26 @@ export const sync = reactive({
   changedAt: {} as Record<string, number>,
   unmapped: [] as Remote[],
   forks: [] as Fork[],
+  /** How many people use the sync folder, each in their own space (people.rs),
+   *  and whether this device's passphrase opens one. */
+  people: { count: 0, mine: false },
 });
+
+/** Who uses the sync folder (people.rs sync_people). */
+export async function loadPeople(): Promise<void> {
+  if (!settings.syncDir) return void (sync.people = { count: 0, mine: false });
+  try {
+    sync.people = await call<{ count: number; mine: boolean }>("sync_people", { dir: settings.syncDir });
+  } catch {
+    sync.people = { count: 0, mine: false };
+  }
+}
 
 /** The settings shared between devices. Paths (sync folder, lumo, projects) and
  *  the device name stay per device. */
 const SHARED = [
-  "provider", "model", "backups", "autoSwitch", "privacy", "localOnly", "webSearch",
-  "reasoning", "fullReplies", "notify", "autoUpdate", "dailyBudget", "weeklyBudget",
+  "provider", "model", "mainUse", "backups", "autoSwitch", "privacy", "localOnly", "webSearch",
+  "reasoning", "fullReplies", "notify", "autoUpdate", "dailyBudget", "weeklyBudget", "magnitudeUrl",
 ] as const satisfies readonly (keyof Settings)[];
 /** The ones that change how Lumo Code starts: taking them over restarts it. */
 const LAUNCH = ["provider", "model", "backups", "privacy", "localOnly", "webSearch", "reasoning", "fullReplies"];
@@ -128,9 +142,15 @@ async function shareRound(force = false): Promise<void> {
  *  if the new passphrase opens it, and otherwise writes with the new one: the
  *  files still have the old passphrase. A device joining only takes over, so a
  *  typo can't overwrite what the other devices shared. */
-export async function setPassphrase(passphrase: string): Promise<void> {
-  const change = sync.sharing && !!passphrase && !!localStorage.getItem(APPLIED);
-  await call("share_passphrase_set", { passphrase, dir: settings.syncDir || null, device: await deviceName() });
+/** Sets this device's passphrase. In a sync folder others use too, it says whose
+ *  space this is; `newPerson` makes a space of your own (people.rs). */
+export async function setPassphrase(passphrase: string, newPerson = false): Promise<void> {
+  const change = sync.sharing && !!passphrase && !!localStorage.getItem(APPLIED) && !newPerson;
+  try {
+    await call("share_passphrase_set", { passphrase, dir: settings.syncDir || null, device: await deviceName(), newPerson });
+  } finally {
+    void loadPeople();
+  }
   sync.sharing = !!passphrase;
   sync.shareError = "";
   sync.error = "";
@@ -146,6 +166,7 @@ export async function setPassphrase(passphrase: string): Promise<void> {
     await shareRound();
   }
   await syncNow();
+  void shareLimits();
 }
 
 let skipCwd: string | null = null;
@@ -253,6 +274,7 @@ export function startSync(planCheckDir: string | null, chatDir: string | null): 
     (has) => {
       sync.sharing = has;
       void syncNow();
+      void shareLimits();
     },
     () => {},
   );

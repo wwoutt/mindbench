@@ -3,15 +3,16 @@
 //
 // The models each AI provider offers, and setting a provider up: a Proton sign-in
 // for Lumo, an API key for Claude, OpenAI, OpenRouter, Groq and Gemini (checked, then kept in the
-// system keyring by src-tauri/src/ai.rs), nothing for local models.
+// system keyring by src-tauri/src/ai.rs), an address and network key for a model
+// server of your own (Magnitude), nothing for local models.
 
-import { reactive } from "vue";
+import { reactive, watch } from "vue";
 import { call, openExternal } from "./bridge";
 import { freeAi } from "./freeAis";
 import { t } from "./i18n";
 import { settings } from "./settings";
 
-export type SetupKind = "proton" | "key" | "local" | "none";
+export type SetupKind = "proton" | "key" | "server" | "local" | "none";
 
 export interface ProviderInfo {
   id: string;
@@ -28,6 +29,7 @@ export const PROVIDER_INFO: ProviderInfo[] = [
   { id: "openrouter", kind: "key", keyPage: "https://openrouter.ai/keys" },
   { id: "groq", kind: "key", keyPage: freeAi("groq")?.keyPage },
   { id: "gemini", kind: "key", keyPage: freeAi("gemini")?.keyPage },
+  { id: "magnitude", kind: "server" },
   { id: "ollama", kind: "local" },
   { id: "lmstudio", kind: "local" },
 ];
@@ -99,6 +101,25 @@ export async function saveKey(provider: string, key: string): Promise<void> {
   }
 }
 
+/** A model server of your own (Magnitude): sets its address for Lumo Code, then
+ *  checks the network key (or the saved one, when `key` is empty). */
+export async function setServer(provider: string, url: string, key: string): Promise<void> {
+  await call("ai_set_url", { provider, url });
+  if (key.trim()) return saveKey(provider, key);
+  const l = await loadModels(provider, true);
+  if (l.error) throw l.error;
+}
+
+/** Keeps Lumo Code's providers.json at the Magnitude address in the settings, also
+ *  when it comes from another device (shared settings). */
+export function keepServerAddresses(): void {
+  watch(
+    () => settings.magnitudeUrl,
+    (url) => void (url && call("ai_set_url", { provider: "magnitude", url }).catch(() => {})),
+    { immediate: true },
+  );
+}
+
 export async function forgetKey(provider: string): Promise<void> {
   await call("ai_set_key", { provider, key: "", lumo: lumo() });
   await loadModels(provider, true);
@@ -118,7 +139,11 @@ export const openKeyPage = (p: ProviderInfo) => p.keyPage && openExternal(p.keyP
 /** An error from ai.rs in words, for the codes Mindbench makes itself. */
 export function errorMessage(e: unknown): string {
   const s = String(e);
-  return s === "providers-json-invalid" ? t("providersJsonInvalid") : s;
+  if (s === "providers-json-invalid") return t("providersJsonInvalid");
+  if (s === "magnitude-bad-url") return t("magnitudeBadUrl");
+  if (s.startsWith("model-no-tools")) return t("modelNoTools");
+  if (/\b421\b|invalid host header/i.test(s)) return t("magnitudeHost");
+  return s;
 }
 
 export function setupProblem(error: string): "key" | "signin" | "offline" | "other" | null {

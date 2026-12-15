@@ -9,6 +9,7 @@
 //   cargo run --example vault_cli
 //   {"cmd":"tick","root":"/sync","sessions":"/home/me/.lumo/sessions","state":"/tmp/st","device":"laptop","pass":"…","args":{}}
 
+use mindbench_lib::{engine, guard, people, sessions};
 use mindbench_lib::vault::{passphrase_changed, TickArgs, Vault};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -16,8 +17,41 @@ use std::path::PathBuf;
 
 fn run(req: &Value) -> Result<Value, String> {
     let s = |k: &str| req.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    let v = Vault { root: PathBuf::from(s("root")), sessions: PathBuf::from(s("sessions")), state_dir: PathBuf::from(s("state")), me: s("device") };
     let pass = s("pass");
+    let root = PathBuf::from(s("root"));
+    match s("cmd").as_str() {
+        // Asking before risky actions (guard.rs); the hook is this program with --lumo-guard.
+        "guard_check" => return Ok(json!(guard::guard_check(req["args"].clone(), s("cwd")))),
+        "guard_allow" => return guard::guard_allow(req["args"].clone()).map(|_| Value::Null),
+        // The own engine's tools (engine.rs).
+        "engine_tool" => return engine::run_as(std::path::Path::new(&s("cwd")), &s("name"), &req["args"], !req["preview"].as_bool().unwrap_or(false), &engine::Ctx { id: "", guard: req["guard"].as_bool().unwrap_or(true), on_out: &|_| {} }).map(|o| json!(o)),
+        // The own engine's conversations (sessions.rs), in $LUMO_HOME/sessions.
+        "engine_sessions" | "engine_session_read" | "engine_session_append" => {
+            let dir = std::path::PathBuf::from(std::env::var("LUMO_HOME").map_err(|_| "LUMO_HOME not set")?).join("sessions");
+            let (cwd, id) = (s("cwd"), s("id"));
+            return match req["cmd"].as_str().unwrap_or("") {
+                "engine_sessions" => Ok(json!(sessions::list(&dir, &cwd))),
+                "engine_session_read" => sessions::read(&dir, &cwd, &id).map(|r| json!(r)),
+                _ => sessions::append(&dir, &cwd, &id, req["lines"].as_array().map(Vec::as_slice).unwrap_or(&[])).map(|n| json!(n)),
+            };
+        }
+        "engine_context" => return Ok(json!(engine::context(std::path::Path::new(&s("cwd"))))),
+        "guard_install" => return guard::guard_install(req["on"].as_bool().unwrap_or(false)).map(|_| Value::Null),
+        // Several people in one sync folder (people.rs), as share_passphrase_set and sync_people do.
+        "choose" => {
+            let old = Some(pass.as_str()).filter(|p| !p.is_empty());
+            return serde_json::to_value(people::choose(&root, &s("newPass"), old, req.get("newPerson").and_then(Value::as_bool).unwrap_or(false))?).map_err(|e| e.to_string());
+        }
+        "space" => return Ok(json!(people::space(&root.to_string_lossy(), &pass)?)),
+        "people" => {
+            let mine = !pass.is_empty() && people::find(&root, &pass).is_some();
+            return Ok(json!({ "count": people::spaces(&root).len(), "mine": mine }));
+        }
+        _ => {}
+    }
+    // This person's space, as the app's commands use.
+    let root = people::space(&root.to_string_lossy(), &pass)?;
+    let v = Vault { root, sessions: PathBuf::from(s("sessions")), state_dir: PathBuf::from(s("state")), me: s("device") };
     let pass = move || if pass.is_empty() { Err("sync-no-passphrase".to_string()) } else { Ok(pass.clone()) };
     let out = match s("cmd").as_str() {
         "tick" => {
@@ -25,9 +59,11 @@ fn run(req: &Value) -> Result<Value, String> {
             serde_json::to_value(v.tick(&pass, &args)?)
         }
         "busy" => serde_json::to_value(v.busy(&pass, &s("sessionId"), req.get("on").and_then(Value::as_bool).unwrap_or(false))?),
+        "browse" => serde_json::to_value(v.browse(&pass)?),
         "read" => serde_json::to_value(v.read(&pass, &s("id"))?),
         "search" => serde_json::to_value(v.search(&pass, &s("query"))?),
-        "forkRead" => serde_json::to_value(v.read_fork(&s("file"))?),
+        "usage" => serde_json::to_value(v.usage(&pass, req.get("mine").filter(|m| !m.is_null()))?),
+        "forkRead" => serde_json::to_value(v.read_fork(&pass, &s("file"))?),
         "forkDelete" => serde_json::to_value(v.delete_fork(&s("file"))?),
         "passChanged" => serde_json::to_value(passphrase_changed(Some(&v.root), &s("newPass"), &v.me)?),
         other => return Err(format!("unknown command {other}")),
@@ -36,6 +72,9 @@ fn run(req: &Value) -> Result<Value, String> {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some(guard::FLAG) {
+        std::process::exit(guard::hook_main());
+    }
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines().map_while(Result::ok) {

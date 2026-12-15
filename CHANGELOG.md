@@ -5,11 +5,79 @@ release text on GitHub and the "What's new" text Mindbench shows before updating
 
 ## Unreleased
 
+- Chat works without Lumo Code: on a computer without it, Mindbench talks to the AI
+  directly (Groq, Gemini, OpenRouter, OpenAI, Magnitude, Ollama, LM Studio), with the
+  backup chain and free limits as usual. Adding an AI fetches the models from the
+  provider itself then.
+- Code without Lumo Code (first part of Mindbench's own engine): the AI can list,
+  find, search and read the project's files with tools Mindbench runs itself, inside
+  the project folder and never secret files. It can also change files, with the
+  modes Ask (diff first, your OK), Files on their own, Plan and Everything on its
+  own; Changes can put each file back. It runs commands in the project folder too
+  (asked first in Ask and Files on their own, time limit, Stop ends what it started);
+  risky commands always wait for your OK. Long conversations stay within the AI's
+  limits (context window, and tokens per minute on a free plan): old tool output is
+  shortened, earlier turns are summed up by an AI for light work, and a turn says how
+  many requests it took. It follows the project's `AGENTS.md`, `LUMO.md` and
+  `CLAUDE.md`, up to the repository root. Its conversations are saved as Lumo Code
+  saves sessions, so search finds them and sync takes them to your other devices.
+  Settings → Engine chooses Lumo Code or the own engine per device; the own
+  engine's conversations open with it next to Lumo Code too.
+- Fixed: with several people on one computer login, someone without a key of their
+  own could use another person's API key. Keys in the keyring are now kept per person;
+  the settings say what Lumo Code itself still shares on one login (its Proton sign-in
+  and conversations).
+- Changed: Mindbench no longer assumes Lumo. With other AIs set up, there is no "Not
+  signed in to Proton" and no Lumo chat link; usage shows the AI you use. With only
+  Lumo and no Proton sign-in, the start screen asks you to choose an AI. Texts say "the
+  AI" instead of "Lumo".
+- New: Mindbench asks for your OK before risky actions, in every permission mode (Yolo
+  too): publishing or sending (git push, releases, POST requests), deleting for good,
+  downloading or installing, system settings, secrets, signing in, other computers and
+  writing outside the project. You allow that one call once; "always" isn't offered for
+  these. It works through a hook in Lumo Code's `hooks.json` that only acts in Lumo
+  Code started by Mindbench. On by default; off under Settings.
 - New: Groq and Gemini under **Add an AI**, both with a free key. Free models come first
   in the model list, with their free limits; Gemini comes with a warning that Google may
   use what you send for free. Mindbench adds them to Lumo Code's `providers.json`
   without changing anything else in it. Their keys are kept in the keyring and shared
   (encrypted) like the others.
+- New: how much of each free limit is used, for the AIs in your chain: requests (and
+  tokens) today and this minute, in the sidebar and on the Usage screen. With sync on it
+  counts your other devices' use too, each reply once. The limits learn from your own
+  account: limit errors that name the limit, OpenRouter's credits check, and use past a
+  limit without an error (a higher plan). An AI that hit its limit shows as used up
+  until the limit starts over.
+- New: switching before a free limit runs out. Before each turn Mindbench takes the
+  first AI of your chain with room left, so a turn doesn't start on an AI that is
+  nearly out, and goes back to your main AI once its limit starts over.
+- New: light and heavy work. Set each AI of the chain to everything, light work or
+  heavy work; Mindbench guesses per message which it is and takes the first AI with
+  room meant for it. A conversation can be set to light or heavy by hand in its header.
+- New: **Plan first** in a conversation's header. The AI for heavy work makes a plan
+  without changing anything; **Carry out with …** under it lets the AI for light work
+  do it. Type to get a better plan first.
+- New: Magnitude, a model server of your own (for example on a NAS), as an AI: its
+  address and network key in "Add an AI", on the computer and the phone. The README
+  says how to reach it away from home through a tunnel, without opening a port.
+- New: several people in one sync folder, each with their own passphrase, seeing
+  only their own conversations, settings and keys. Settings ask who you are when
+  others already use the folder ("I'm new" makes a space of your own).
+- Safer: what Mindbench keeps about the conversation sync (titles, projects, and
+  branches kept when two devices went on at once) is now encrypted with the vault
+  key, also files from before. The README says how to keep several people apart.
+- New: a portable Windows version (`Mindbench_x.y.z_x64-portable.zip`), to run from a
+  folder or USB stick without installing. Settings and chats stay in the folder; API
+  keys stay in each computer's Credential Manager. Mindbench also finds Lumo Code
+  where its Windows installer puts it, or next to `mindbench.exe`.
+- New (in progress): an Android app for chatting with the free AIs (Groq, Gemini,
+  OpenRouter) on your phone, with your own keys kept on the phone. It moves on to the
+  next AI when one runs out, and counts the free limits. Keys and AIs can be taken over
+  from the computer through the sync folder (Syncthing) and the sync passphrase; the
+  phone only reads it. The computer's conversations can be read and searched on the
+  phone and continued there as a phone chat with a free AI.
+- Fixed: Lumo Code's "needs an API key" now counts as an AI that isn't set up, and
+  opening a conversation with such an AI goes on with the next one.
 
 ## 0.5.1
 

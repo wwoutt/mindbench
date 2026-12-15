@@ -9,7 +9,7 @@
 // web view: they move between the keyring and the file here, in Rust.
 // Lumo Code's own sign-in (`lumo login`, ~/.lumo) is not touched.
 
-use crate::ai::{off_thread, store_key, stored_key, KEY_PROVIDERS, SERVICE};
+use crate::ai::{store_key, stored_key, KEY_PROVIDERS};
 use crate::sync::clean_device;
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::rand_core::RngCore;
@@ -22,7 +22,7 @@ use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::Mutex;
 
-const FILE: &str = "mindbench-settings.enc";
+pub(crate) const FILE: &str = "mindbench-settings.enc";
 const PASS_USER: &str = "sync-passphrase";
 /// Argon2id cost: 64 MiB, 3 passes. Files may ask for more, within bounds.
 pub(crate) const M_KIB: u32 = 65536;
@@ -126,9 +126,7 @@ fn fingerprint(b: &Bundle) -> u64 {
 }
 
 pub(crate) fn passphrase() -> Result<String, String> {
-    off_thread(|| keyring::Entry::new(SERVICE, PASS_USER).ok()?.get_password().ok())
-        .filter(|p| !p.is_empty())
-        .ok_or_else(|| "sync-no-passphrase".to_string())
+    crate::secrets::get(PASS_USER).ok_or_else(|| "sync-no-passphrase".to_string())
 }
 
 fn read_envelope(root: &Path) -> Result<Option<Envelope>, String> {
@@ -137,6 +135,17 @@ fn read_envelope(root: &Path) -> Result<Option<Envelope>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Whether `root` has shared settings (people.rs: then it is someone's space).
+pub(crate) fn has_settings(root: &Path) -> bool {
+    root.join(FILE).is_file()
+}
+
+/// Whether `pass` opens the shared settings in `root`; None when there are none.
+pub(crate) fn opens(root: &Path, pass: &str) -> Option<bool> {
+    let env = read_envelope(root).ok()??;
+    Some(open(pass, &env).is_ok())
 }
 
 fn write_envelope(root: &Path, e: &Envelope) -> Result<(), String> {
@@ -150,31 +159,33 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 /// Sets the passphrase in this device's keyring; empty: forget it (stop sharing).
+///
+/// With several people in the sync folder (people.rs), the passphrase also says
+/// whose space this device works in. One that opens no space is either a new
+/// passphrase for this device's space (then the vault key is wrapped with it), or
+/// someone new: with `new_person` they get a space of their own; without, the
+/// answer is "sync-not-yours", so a typo doesn't make a space.
 #[tauri::command]
-pub async fn share_passphrase_set(passphrase: String, dir: Option<String>, device: Option<String>) -> Result<(), String> {
+pub async fn share_passphrase_set(passphrase: String, dir: Option<String>, new_person: Option<bool>) -> Result<(), String> {
     if !passphrase.is_empty() && passphrase.chars().count() < 10 {
         return Err("sync-passphrase-short".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         *LAST.lock().unwrap() = None;
-        // Conversations: wrap the vault key with the new passphrase, if this device has it.
-        let root = dir.as_deref().and_then(|d| crate::sync::sync_root(d).ok());
-        crate::vault::passphrase_changed(root.as_deref(), &passphrase, &clean_device(device.as_deref().unwrap_or("")))?;
-        off_thread(move || {
-            let e = keyring::Entry::new(SERVICE, PASS_USER).map_err(|e| e.to_string())?;
-            if passphrase.is_empty() {
-                match e.delete_credential() {
-                    Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-                    Err(e) => Err(e.to_string()),
-                }
-            } else {
-                e.set_password(&passphrase).map_err(|e| e.to_string())
-            }
-        })
+        if passphrase.is_empty() {
+            return crate::secrets::delete(PASS_USER);
+        }
+        if let Some(root) = dir.as_deref().and_then(|d| crate::sync::sync_root(d).ok()) {
+            crate::people::choose(&root, &passphrase, self::passphrase().ok().as_deref(), new_person.unwrap_or(false))?;
+            // Whose keys this device uses from now on (ai.rs key_account).
+            crate::people::remember_person(&root, &passphrase)?;
+        }
+        crate::secrets::set(PASS_USER, &passphrase)
     })
     .await
     .map_err(|e| e.to_string())?
 }
+
 
 #[tauri::command]
 pub async fn share_passphrase_has() -> bool {
@@ -248,9 +259,57 @@ fn round(
 #[tauri::command]
 pub async fn share_sync(dir: String, device: String, settings: Value, since: u64, force: Option<bool>) -> Result<Shared, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let root = crate::sync::sync_root(&dir)?;
+        let root = crate::people::my_space(&dir)?;
+        if let Ok(sync) = crate::sync::sync_root(&dir) {
+            crate::people::remember_space(&sync, &root)?;
+        }
         let keys = KeyStore { get: &stored_key, set: &store_key };
         round(&root, &passphrase()?, &clean_device(&device), settings, since, force.unwrap_or(false), &LAST, &keys)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize, Debug)]
+pub struct Pulled {
+    settings: Value,
+    /// The device that wrote the file, and when (ms).
+    from: String,
+    ts: u64,
+}
+
+/// Reads the shared file without writing back: the phone takes keys and settings
+/// from the computer, but its own settings are of another kind and stay on it.
+/// With `pass` (newly typed), that passphrase is tried; else the stored one.
+fn pull(root: &Path, pass: &str, keys: &KeyStore) -> Result<Pulled, String> {
+    let env = read_envelope(root)?.ok_or("sync-no-file")?;
+    let b: Bundle = serde_json::from_slice(&open(pass, &env)?).map_err(|_| "sync-bad-file".to_string())?;
+    for (provider, key) in &b.keys {
+        if KEY_PROVIDERS.contains(&provider.as_str()) && (keys.get)(provider).as_deref() != Some(key) {
+            (keys.set)(provider, key)?;
+        }
+    }
+    Ok(Pulled { settings: b.settings, from: env.from, ts: env.ts })
+}
+
+/// `pull` with the keyring. A passphrase given here is kept once it opens the file.
+#[tauri::command]
+pub async fn share_pull(dir: String, passphrase: Option<String>) -> Result<Pulled, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let pass = match &passphrase {
+            Some(p) => p.clone(),
+            None => self::passphrase()?,
+        };
+        let root = crate::people::space(&dir, &pass)?;
+        if let Ok(sync) = crate::sync::sync_root(&dir) {
+            crate::people::remember_person(&sync, &pass)?;
+        }
+        let keys = KeyStore { get: &stored_key, set: &store_key };
+        let out = pull(&root, &pass, &keys)?;
+        if passphrase.is_some() {
+            crate::secrets::set(PASS_USER, &pass)?;
+        }
+        Ok(out)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -360,6 +419,54 @@ mod tests {
         assert_eq!(desktop.round(&root, pass, a.clone(), false).unwrap_err(), "sync-wrong-passphrase");
         assert!(desktop.round(&root, "a brand new passphrase", a.clone(), false).is_ok());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_phone_only_reads() {
+        let dir = std::env::temp_dir().join(format!("mb-pull-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pc = Device::new("pc", &[("groq", "gsk_a"), ("gemini", "AIza_b")]);
+        pc.round(&dir, "lange wachtzin 1", serde_json::json!({ "provider": "groq" }), true).unwrap();
+        let before = std::fs::read(dir.join(FILE)).unwrap();
+
+        let phone = Device::new("phone", &[]);
+        let get = |p: &str| phone.keys.borrow().get(p).cloned();
+        let set = |p: &str, k: &str| {
+            phone.keys.borrow_mut().insert(p.into(), k.into());
+            Ok(())
+        };
+        let ks = KeyStore { get: &get, set: &set };
+        assert_eq!(pull(&dir, "verkeerde wachtzin", &ks).unwrap_err(), "sync-wrong-passphrase");
+        let got = pull(&dir, "lange wachtzin 1", &ks).unwrap();
+        assert_eq!((got.from.as_str(), got.settings["provider"].as_str()), ("pc", Some("groq")));
+        assert_eq!(phone.keys.borrow().get("gemini").map(String::as_str), Some("AIza_b"));
+        assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), before, "the phone never writes");
+        assert_eq!(pull(&dir.join("nope"), "x", &ks).unwrap_err(), "sync-no-file");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_new_person_only_on_purpose() {
+        let root = std::env::temp_dir().join(format!("mb-choose-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // An empty folder: anyone's passphrase is fine (the first person).
+        crate::people::choose(&root, "eerste wachtzin", None, false).unwrap();
+        crate::vault::create(&root, "eerste wachtzin").unwrap();
+        // Another passphrase: not without saying it is someone new (a typo makes nothing).
+        assert_eq!(crate::people::choose(&root, "eerste wachtzim", None, false).unwrap_err(), "sync-not-yours");
+        assert_eq!(crate::people::spaces(&root).len(), 1);
+        crate::people::choose(&root, "tweede wachtzin", None, true).unwrap();
+        assert_eq!(crate::people::spaces(&root).len(), 2);
+        // Both now open their own; again is fine and makes nothing new.
+        crate::people::choose(&root, "tweede wachtzin", None, true).unwrap();
+        assert_eq!(crate::people::spaces(&root).len(), 2);
+        // A new passphrase for your own space: the same space, now with the new one.
+        crate::people::choose(&root, "tweede wachtzin nieuw", Some("tweede wachtzin"), false).unwrap();
+        assert_eq!(crate::people::spaces(&root).len(), 2);
+        assert!(crate::people::find(&root, "tweede wachtzin nieuw").is_some());
+        assert!(crate::people::find(&root, "tweede wachtzin").is_none());
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

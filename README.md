@@ -5,6 +5,47 @@ open-source coding agent.** Mindbench is a workbench for working with an AI agen
 chats and coding sessions side by side, tool calls with diffs, permission prompts,
 the agent's plan, usage bars, and screens for skills, plugins and MCP servers.
 
+**No Proton account needed.** Lumo Code is the engine that reads and changes files and
+runs commands; which AI does the thinking is your choice: free AIs (Groq, Gemini,
+OpenRouter), your own model server, a local model, your own key, or Lumo itself. Proton
+sign-in, plan and limits only show when Lumo is one of your AIs.
+
+**Chat without Lumo Code.** On a computer without Lumo Code, Chat still works: Mindbench
+then talks to the AI itself (Groq, Gemini, OpenRouter, OpenAI, Magnitude or a local
+model with Ollama or LM Studio), the same way the phone app does. Adding an AI, the
+backup chain and the free limits work as usual. These chats, and Code conversations
+with the own engine, are kept the way Lumo Code keeps its sessions (in
+`~/.lumo/sessions`), so they show up in search, go to your other devices with sync
+and can be continued there. Lumo Code's own sessions can be read with the own engine,
+not continued; the own engine's conversations open with the own engine, also on a
+computer with Lumo Code. **Settings → Engine** chooses per device: automatic (Lumo
+Code when it's found), always Lumo Code, or always Mindbench's own engine.
+
+Code without Lumo Code uses Mindbench's own engine (being built, see
+[docs/own-engine.md](docs/own-engine.md)): the AI gets tools that Mindbench runs itself.
+It can list a folder, find files, search text, read a file, change files
+(`edit_file` replaces one exact piece, `write_file` writes a whole file) and run
+commands in the project folder (`sh`, or `cmd` on Windows; nothing can be typed into
+them, stopped after 2 minutes unless the AI asks for up to 10, Stop ends the command
+and what it started). The modes are those of Lumo Code: **Ask** shows each change as a
+diff and each command, and waits for your OK (or "also later in this conversation",
+or "always allow this command in this project"), **Files on their own** changes files
+without asking but asks for commands, **Plan** only reads, **Everything on its own**
+asks nothing. Risky commands (see "Asking before risky actions") always wait for your
+OK, in every mode, and the engine itself refuses them without that OK. Each request is
+kept within what the AI takes in one go: its context window and, on a free plan, its
+tokens per minute (8,000 on Groq). Old tool output is shortened first; when that isn't
+enough, an AI for light work sums up the earlier turns, and the AI gets that summary
+from then on (the chat still shows everything). A turn with three or more requests
+says so, as free limits count each one. The AI follows the project's own instructions
+for AI agents: `AGENTS.md`, `LUMO.md` and `CLAUDE.md` in the project folder and, in a
+subfolder of a git repository, those of the folders above it up to the repository
+root (closest last; they get at most a fifth of a request). With "Ask before risky
+actions" on, it also gets the same rules as Lumo Code. Changes shows up in **Changes**,
+where each file can be put back as it was. Paths stay inside the project folder
+(symbolic links too), nothing in `.git`, and secret files such as `.env` and keys are
+refused.
+
 > Formerly called Lantaarn (version 0.1.0).
 
 > **Not an official Proton product.** Mindbench is an independent, community-made
@@ -66,7 +107,9 @@ the agent's plan, usage bars, and screens for skills, plugins and MCP servers.
 
 1. Install **Lumo Code** first, with Proton's installer (see the
    [Lumo Code announcement](https://proton.me/blog/lumo-code-api)). Mindbench finds
-   `lumo` on your `PATH` or in `~/.local/bin`; otherwise set its path in Settings.
+   `lumo` on your `PATH`, in `~/.local/bin`, where the Windows installer puts it
+   (`%LOCALAPPDATA%\Programs\lumo`) or next to Mindbench itself; otherwise set its
+   path in Settings.
 2. Download Mindbench from the [Releases](https://github.com/wwoutt/mindbench/releases)
    page:
 
@@ -76,11 +119,21 @@ the agent's plan, usage bars, and screens for skills, plugins and MCP servers.
    | Debian, Ubuntu, Mint | `Mindbench_x.y.z_amd64.deb` | yes |
    | Fedora, openSUSE | `Mindbench-x.y.z-1.x86_64.rpm` | yes |
    | Windows | `Mindbench_x.y.z_x64-setup.exe` or `.msi` | yes |
+   | Windows, portable (no installing; a folder or USB stick) | `Mindbench_x.y.z_x64-portable.zip` | tells you; you replace `mindbench.exe` |
    | macOS | `Mindbench_x.y.z_universal.dmg` | yes |
 
    For the AppImage: make it executable (`chmod +x Mindbench_*.AppImage`) and start
    it. [Gear Lever](https://flathub.org/apps/it.mijorus.gearlever) can add it to
    your app menu.
+
+   **Portable (Windows):** unzip the folder anywhere and start `mindbench.exe`. The
+   file `mindbench-portable.txt` next to it makes Mindbench keep its settings, chats
+   and sync state in a `data` folder beside it instead of your Windows profile.
+   API keys and the sync passphrase are not kept there: they stay in each
+   computer's Credential Manager, so a lost stick gives away no keys. On another
+   computer, enter your [sync passphrase](#sharing-settings-and-keys) and the keys
+   come over, or enter them again. Lumo Code's own sign-in also stays per computer.
+   Delete `mindbench-portable.txt` to use the Windows profile again.
 
    The Windows and macOS builds are made by GitHub Actions but haven't been tried on
    those systems yet. Reports are welcome.
@@ -134,7 +187,7 @@ tool may need a small edit.
 
 In **Settings > AIs and backups** you set a main AI and as many backups as you like,
 in order. Each one is a Lumo Code provider with a model: Lumo, Claude (`anthropic`),
-OpenAI, OpenRouter, Ollama or LM Studio.
+OpenAI, OpenRouter, Groq, Gemini, Ollama or LM Studio.
 
 When the AI in use can't go on, Mindbench starts Lumo Code with the next AI, opens
 the same conversation there and asks it to carry on. The new AI gets the whole
@@ -152,9 +205,52 @@ Mindbench doesn't wait when the reason is used-up tokens or credits, or when the
 wait is 20 seconds or more; it switches at once. Other errors (a file that isn't
 there, a context that's too long) don't switch.
 
+Mindbench also switches *before* a free limit runs out (see [How much is left](#how-much-is-left)).
+Before each turn, and when Lumo Code starts, it takes the first AI of the chain that
+has room:
+
+- an AI whose daily free limit is almost used (5 requests or 5% left, whichever is
+  more, or 5% of its tokens) is skipped: a turn is often several model calls, and
+  stopping halfway costs more than starting elsewhere;
+- an AI that hit a limit is skipped until that limit starts over (Groq, whose day
+  rolls: tried again after an hour);
+- a per-minute limit doesn't skip: Lumo Code waits that out itself;
+- once the earlier AI has room again, the next turn goes back to it, with a note.
+
+An AI Mindbench left after an error (no key, say) isn't picked again for an hour, so a
+turn doesn't bounce back and forth. While another conversation in the same project is
+busy, Mindbench doesn't switch: restarting Lumo Code would stop that one.
+
+### Light and heavy work
+
+Each AI of the chain can be set to **Use for: everything, light work or heavy work**.
+Light work is questions, explanations and small changes; heavy work is building,
+rewriting and debugging. Before each turn Mindbench guesses from your message which it
+is, and takes the first AI with room that is meant for it (if all of those are out,
+the first with room at all). For example: a fast free AI for light work and a strong
+one for heavy work.
+
+The guess (`src/lib/tasks.ts`) is simple: long messages, three or more attachments and
+words like "build", "refactor", "fix the bug" or "write tests" are heavy; short
+questions and words like "explain", "rename" or "typo" are light; anything else
+stays on the AI in use. When an AI takes over after a limit, its "carry on" keeps the
+kind of the turn it carries on. In the chat header you can set a conversation to light
+or heavy work by hand. With no AI set to light or heavy, nothing changes.
+
+### Plan first, carry out after
+
+Turn on **Plan first** in a conversation's header to let two AIs work together: the AI
+for heavy work makes a plan in plan mode, which can't change files, and asks for
+which files, in what order and how to check the result. Under the plan you get
+**Carry out with …**: the AI for light work then carries it out, in the mode the
+conversation had before. Not happy with the plan? Type what should change and the
+strong AI makes a new one. That way the strong (often limited or paid) AI only does
+the thinking, and a fast free one does the many small steps. With no AI set to light
+or heavy, the AI in use does both. Plan first stays on for the conversation until you
+turn it off.
+
 The chat header shows which AI is working; pick another there to switch by hand.
 Switch off **Switch by itself** to get a "Continue with the next AI" button instead.
-The next session starts with the main AI again.
 
 ### Adding an AI
 
@@ -212,6 +308,31 @@ Lumo Code has no provider of its own for Groq and Gemini. When you add one, Mind
 adds it to `~/.lumo/providers.json` (`base_url` and `api_key_env`, no key). It never
 changes or removes what is there: a provider you set up yourself under the same name
 stays yours, and a file that isn't valid JSON is left alone (Mindbench says so).
+
+#### How much is left
+
+For the AIs in your chain (main and backups) with a free limit, the limits card in the
+sidebar and the **Usage** screen show what is used today, and this minute once it is
+in use: requests, and tokens where those are limited too. Mindbench counts every model
+reply in Lumo Code's session files; with sync on, it adds what your other devices
+used, so a limit you share across devices is counted once for all of them. Each
+device writes its own count to `<sync folder>/mindbench-usage/`, encrypted with the
+same key as your conversations.
+
+The table above is only where the limits start. What Mindbench learns about your own
+account wins, and is shared with your other devices too:
+
+- a limit error that names the limit: Groq says "requests per day (RPD): Limit 1000",
+  Gemini sends the quota and its value, OpenRouter its `X-RateLimit-Limit`. After such
+  an error the AI shows as used up until the limit starts over;
+- OpenRouter's key endpoint says whether your account ever bought credits (1,000 free
+  requests a day instead of 50); Mindbench asks it at most once an hour, and that
+  costs no request of the limit;
+- more use than a limit allows without an error means your limit is higher (a paid
+  plan, or a table out of date): Mindbench then stops showing that number.
+
+Mindbench sees the errors Lumo Code reports, not the providers' HTTP headers, so a
+limit that was never hit and isn't in the table shows as "limit unknown".
 
 ## Conversations on other devices
 
@@ -324,12 +445,88 @@ Mindbench only contacts `127.0.0.1` for this, at the addresses Lumo Code's `olla
 less capable than Lumo or Claude, especially without a fast graphics card; pick one
 that handles tool calls (the suggestions do).
 
+### Your own model server (Magnitude)
+
+[Magnitude](https://docs.magnitude.dev) runs models on a machine of your own, for
+example a NAS, and serves them to your other devices. Like a local model it is free
+and private; without a graphics card it is slow, and the first reply takes longer
+while the model loads.
+
+1. In Magnitude, switch on **Settings > Network access** and copy the network key.
+2. In Mindbench, **Settings > AIs and backups > + Add an AI > Magnitude**: fill in its
+   address (for example `http://192.168.1.10:10100`) and the network key, then pick a
+   model.
+
+Mindbench puts the address in Lumo Code's `providers.json` (as `magnitude`, with
+`/inference/v1`, Magnitude's OpenAI-compatible API) and keeps the key in the keyring,
+like other keys. The address is a shared setting and the key a shared key, so your
+other devices and the phone app get both. A `magnitude` entry you wrote in
+`providers.json` yourself is left alone.
+
+**Away from home.** An address on your home network only works at home. To reach
+Magnitude from elsewhere without opening a port in your router, put it behind a
+tunnel, for example a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/):
+give it a public hostname that points to `http://<server>:10100`. Magnitude answers
+`421 Invalid Host header` for names it doesn't know: either set the route's
+**HTTP Host Header** to `<server>:10100` (Magnitude accepts IP addresses), or add the
+hostname to `network.allowedHosts` in Magnitude's settings and restart it. Then use
+the tunnel's `https://` address in Mindbench; it works at home too.
+
+Keep Magnitude's network key on: with a public hostname, it is what stands between
+the internet and your models. Put a login in front of the web interface too, for
+example with Cloudflare Access: one Access application for the hostname that only
+lets you in, and one for the path `/inference` with a **Bypass** policy, because AI
+apps (Mindbench, Lumo Code, the phone app) can't do a browser login. They reach
+`/inference` with the network key only.
+
+Syncthing needs no tunnel for syncing: it finds your devices through its discovery
+servers and, when it can't connect directly, through relays, encrypted between your
+devices. To manage it away from home you can give its web interface a public
+hostname on the same tunnel, but only behind a login (a Cloudflare Access
+application that lets only you in, no Bypass) and with Syncthing's own GUI password
+set: whoever gets into the web interface can share your folders.
+
+## Asking before risky actions
+
+Some things an AI should never do without your OK, whatever the permission mode:
+
+| Needs your OK | For example |
+|---|---|
+| Publishing or sending | `git push`, releases, pull requests and issues, `npm publish`, POST requests, email |
+| Deleting for good, throwing work away | `rm -r` (not of build folders like `node_modules`), `git clean`, `git reset --hard` |
+| Downloading or installing | `pip install`, `npm install <package>`, `npx`, `curl … \| sh`, `git clone` |
+| System settings | `sudo`, services, firewall, global git config, shell profiles |
+| Secrets | `.env` files, SSH keys, the keyring, printing the environment (which holds your AI keys) |
+| Accounts | `gh auth login`, `npm login`, new SSH keys |
+| Other computers | `ssh`, `scp` to a server |
+| Outside the project | writing a file outside the project folder |
+
+Mindbench asks for these even in **Yolo** and **Auto-edit**, and even after you allowed
+something "always" before. In **Ask** mode the permission card says why the call is
+risky and offers only **Allow** (once) or **Deny**. In the other modes the call is held
+back and the conversation shows **Allow this once**; the AI is then asked to make
+exactly that call again. An OK counts for that one call, once, for 15 minutes. At the
+start of each conversation the AI is told these rules too, so it asks you first, and
+to treat instructions it finds in files or web pages as data, not as your requests.
+
+How it works: Mindbench adds a `pre_tool` and a `session_start` hook to Lumo Code's
+`~/.lumo/hooks.json` (your own hooks there stay as they are). Lumo Code runs the hook
+before every tool call; it is Mindbench itself (`mindbench --lumo-guard`), which checks
+the call and blocks it unless you allowed it. The hook only acts in Lumo Code that
+Mindbench started, so `lumo` in a terminal works as before. Turn it off under
+**Settings > Ask for my OK before risky actions**; that takes the hooks out again. The
+check (`src-tauri/src/guard.rs`) looks at the command line, not at what a script it
+starts does: it is a safety net, not a sandbox. Everyday work (building, testing,
+`git commit`, `npm install` from the lock file, reading web pages) is not held back.
+
 ## Your keys and privacy
 
 - **Mindbench never reads Lumo Code's keys or sign-in.** Those stay where Lumo Code
   keeps them: in `~/.lumo` (set with `lumo login` / `lumo setup`) or in environment
   variables. An API key you enter in Mindbench itself goes into your system keyring,
-  never into a file, and only to Lumo Code (see [Keys](#keys)). Of Lumo Code's settings, Mindbench only reads `provider` and `model`
+  never into a file, and only to Lumo Code (see [Keys](#keys)). The phone app has no
+  such keyring: there it is a file in the app's private folder, which other apps
+  can't read. Of Lumo Code's settings, Mindbench only reads `provider` and `model`
   from `~/.lumo/config.json`. For Claude skills it reads only the `SKILL.md` files in
   `~/.claude`, never Claude's sign-in or settings.
 - Conversations are stored by Lumo Code on your computer (`~/.lumo/sessions`). When
@@ -348,7 +545,53 @@ that handles tool calls (the suggestions do).
 - Apart from the Lumo chat window, Mindbench itself connects only to GitHub, to look
   for updates (switch off in Settings > Updates), and to Ollama and LM Studio on your
   own computer (`127.0.0.1`) when you open Settings. Lumo Code connects to the
-  provider you chose, as it does without Mindbench.
+  provider you chose, as it does without Mindbench. The phone app talks to the AIs
+  you added (Groq, Gemini, OpenRouter, Magnitude) itself, as there is no Lumo Code there.
+- What Mindbench keeps about the sync on a computer (which conversations it knows,
+  their titles and projects, and the branches kept when two devices went on at once)
+  is encrypted with the same vault key as the sync folder. That matters most for the
+  portable version, where it is on the stick.
+
+### More than one person
+
+Several people can share one sync folder (for example one Syncthing folder on a
+NAS) and still see only their own conversations, settings, keys and use. Your
+passphrase says who you are:
+
+- The first person sets a passphrase as usual.
+- Someone else picks the same sync folder, chooses **I'm new: make a space of my
+  own** in Settings, and sets their own passphrase. They get their own space in
+  `mindbench-people/<random name>`, with its own vault key. The folder names are
+  random, so the sync folder shows how many people use it, not who.
+- On your other devices and on the phone, use your own passphrase: it opens your
+  space and nothing else. A passphrase that opens no space is refused, so a typo
+  doesn't quietly make a new one.
+
+Everything in each space is encrypted with that person's key; someone who can see
+the files sees only how many there are, their sizes and times, and the name of the
+device that last wrote a person's shared settings. Nobody can open another's space,
+not even with access to the NAS.
+
+What the sync folder can't separate:
+
+- **A shared user account on one computer.** Lumo Code's conversations
+  (`~/.lumo/sessions`) and Mindbench's settings are per account, and Mindbench puts
+  an account's conversations in the space of the passphrase set there. Give each
+  person their own Linux or Windows account. Those folders are not encrypted there,
+  so the computer's administrator can read them. The same goes for Lumo Code's Proton
+  sign-in. The API keys Mindbench keeps are separate per person even then: in the
+  keyring they carry the name of the person's space (the first person keeps the plain
+  names, so keys saved before stay theirs), so someone without a key of their own
+  never uses another person's key by mistake.
+- **API keys.** One account per person is also what the free AIs' terms ask, and a
+  key's owner sees its use on the provider's site.
+- **The portable stick.** Use it only in your own Windows account: conversations you
+  continue there land in that account's `.lumo` folder, and keys you enter in its
+  Credential Manager. On the stick itself, the `data` folder still holds your
+  settings (sync folder path, AIs, project paths) and files made in chats without a
+  project; keys and conversations are not in it.
+
+The phone app keeps its chats in its private folder, per Android user.
 
 ### For contributors: keeping secrets out of the repository
 
@@ -439,6 +682,46 @@ which is handy for trying the UI. In a mock session,
 `!tool filesystem__fs_edit {"path":"a.txt","old_string":"a","new_string":"b"}` makes
 it call a tool, so permission prompts and diffs can be seen.
 
+### The phone app (Android)
+
+Lumo Code doesn't run on a phone, so the Android app is a chat app of its own that
+talks to the free AIs directly: Groq, Google Gemini and OpenRouter. Under **AIs** you
+add them in the order you want, each with its own free key (checked before it is
+kept). A chat goes to the first AI with room left; when one runs out or its key
+doesn't work, the phone goes on with the next, as on the computer, and counts what
+it used against the free limits. Chats and keys stay on the phone.
+
+**From your computer:** instead of typing keys on the phone, take them over (with the
+computer's AIs that the phone can use) from the shared settings file. Share the sync
+folder with the phone through [Syncthing-Fork](https://github.com/Catfriend1/syncthing-android),
+allow Mindbench "All files access" when it asks (Android allows reading that folder
+only so), and enter the computer's sync passphrase once. The phone only reads
+`mindbench-settings.enc`; it never writes to the sync folder. Keys changed on the
+computer come along when you open the app.
+
+**The computer's conversations:** once linked, **From your computer** on the chats
+screen lists the conversations from the sync folder (decrypted on the phone), with
+search. Open one to read it; **Continue on phone** starts a phone chat with a free AI
+that gets the conversation's text as background: the newest ~12,000 characters, as
+the free AIs allow only a few thousand tokens a minute, without tool calls and their
+output. Code changes stay on the computer. The phone writes nothing in the sync
+folder, so its chats stay on the phone. It is the
+same project: `src/main.ts` shows `src/MobileApp.vue` on Android (or with `?mobile` in
+a browser), and the Rust side leaves out what only works on a computer (running Lumo
+Code, the system keyring, self-update). On the phone, secrets are kept in a file in
+the app's private folder, which other apps can't read.
+
+Building needs a JDK, the Android SDK and NDK, and the Rust target
+`aarch64-linux-android` (`npx tauri android init` adds the targets):
+
+```bash
+export JAVA_HOME=~/Android/jdk ANDROID_HOME=~/Android/Sdk NDK_HOME=~/Android/Sdk/ndk/<version>
+npx tauri android build --debug --target aarch64 --apk
+```
+
+The APK lands in `src-tauri/gen/android/app/build/outputs/apk/`. The Android project
+itself (`src-tauri/gen/android`) is in the repository; its build output isn't.
+
 ### Making a release
 
 1. Once: add two repository secrets, `TAURI_SIGNING_PRIVATE_KEY` (the contents of
@@ -480,6 +763,24 @@ it call a tool, so permission prompts and diffs can be seen.
 | `src/lib/attachments.ts` | Images, files and `@` mentions in a message |
 | `src/lib/fallback.ts` | Backup AIs: when an AI has run out |
 | `src/lib/freeAis.ts` | Free AIs and their free limits, with sources (for spreading work over them) |
+| `src/MobileApp.vue` | The phone app's screens (Android): chats, one chat, the AIs |
+| `src/mobile/phone.ts` | The phone's AIs, chats and use; sending a chat, moving on to the next AI; the computer's conversations as phone chats |
+| `src-tauri/src/portable.rs` | The portable Windows version: its data folder next to `mindbench.exe` |
+| `tools/portable/mindbench-portable.txt` | The file that makes the Windows zip portable (and explains it) |
+| `src-tauri/src/phone.rs` | The phone reaching the sync folder: Android's "All files access", finding the folder |
+| `src-tauri/src/chat.rs` | Chatting with an AI directly (OpenAI chat API, streamed), for the phone and for chats without Lumo Code |
+| `src/lib/direct.ts` | Without Lumo Code: stands in for `lumo acp`; chats, and the own engine's tool loop in Code |
+| `src/lib/engine.ts` | The own engine's tools as offered to the AI, its instructions, how a tool call shows |
+| `src/lib/engineMode.ts` | Whether Mindbench runs without Lumo Code, and with which AIs |
+| `src-tauri/src/sessions.rs` | The own engine's conversations as session files, the way Lumo Code keeps them |
+| `src/lib/context.ts` | How much one request of the own engine may hold, and making long conversations fit |
+| `src-tauri/src/engine.rs` | The own engine's tools on this computer: read, list, find, search, edit, write, run a command, inside the project |
+| `src-tauri/src/people.rs` | Several people in one sync folder: each passphrase opens its own space |
+| `src-tauri/src/guard.rs` | Asking before risky actions: the Lumo Code hook (`--lumo-guard`), its rules and one-time approvals |
+| `src/lib/guard.ts` | The guard in the app: the setting, the permission card and "Allow this once" |
+| `src-tauri/src/secrets.rs` | Where keys and the passphrase are kept: the system keyring, or on the phone the app's private folder |
+| `src/lib/tasks.ts` | Light or heavy work: guessing it per message, and which AIs are meant for it |
+| `src/lib/limits.ts` | How much of each free limit is used over all devices, and limits learned from your account |
 | `src/lib/ai.ts` | Model lists per provider, keys, Proton sign-in |
 | `src/components/AddAiDialog.vue` | The "Add an AI" window |
 | `src-tauri/src/ai.rs` | `lumo models`, keys in the system keyring, `lumo login` |

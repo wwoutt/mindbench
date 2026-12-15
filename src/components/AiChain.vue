@@ -6,6 +6,7 @@ import { loadModels, modelLists, providerInfo, setupProblem } from "../lib/ai";
 import { NEEDS_MODEL, PROVIDER_NAMES } from "../lib/fallback";
 import { t } from "../lib/i18n";
 import { PROVIDERS, settings } from "../lib/settings";
+import type { TaskUse } from "../lib/tasks";
 import AddAiDialog from "./AddAiDialog.vue";
 
 const lumoProvider = ref("");
@@ -38,6 +39,12 @@ function canSetUp(p: string): boolean {
   return providerInfo(real(p)).kind !== "none";
 }
 
+const USES: { value: TaskUse; label: "taskUseAll" | "taskUseLight" | "taskUseHeavy" }[] = [
+  { value: "all", label: "taskUseAll" },
+  { value: "light", label: "taskUseLight" },
+  { value: "heavy", label: "taskUseHeavy" },
+];
+
 function move(i: number, by: number) {
   const j = i + by;
   if (j < 0 || j >= settings.backups.length) return;
@@ -63,6 +70,10 @@ function move(i: number, by: number) {
           <datalist id="models-main"><option v-for="m in modelLists[settings.provider]?.models ?? []" :key="m" :value="m" /></datalist>
           <button v-if="canSetUp(settings.provider)" class="btn" @click="dialog = { provider: real(settings.provider), target: 'main' }">{{ t("aiSetUp") }}</button>
         </div>
+        <label class="row small ai-use">
+          {{ t("taskUse") }}
+          <select v-model="settings.mainUse"><option v-for="u in USES" :key="u.value" :value="u.value">{{ t(u.label) }}</option></select>
+        </label>
         <p v-if="state(settings.provider)" class="small" :class="state(settings.provider)!.bad ? 'bad' : 'muted'">{{ state(settings.provider)!.text }}</p>
         <p v-if="NEEDS_MODEL.has(settings.provider) && !settings.model.trim()" class="bad small">{{ t("aiModelNeeded") }}</p>
       </div>
@@ -83,6 +94,12 @@ function move(i: number, by: number) {
           <button class="icon-btn" :disabled="i === settings.backups.length - 1" :title="t('aiDown')" :aria-label="t('aiDown')" @click="move(i, 1)">↓</button>
           <button class="icon-btn" :title="t('remove')" :aria-label="t('remove')" @click="settings.backups.splice(i, 1)">×</button>
         </div>
+        <label class="row small ai-use">
+          {{ t("taskUse") }}
+          <select :value="b.use ?? 'all'" @change="b.use = ($event.target as HTMLSelectElement).value as TaskUse">
+            <option v-for="u in USES" :key="u.value" :value="u.value">{{ t(u.label) }}</option>
+          </select>
+        </label>
         <p v-if="state(b.provider)" class="small" :class="state(b.provider)!.bad ? 'bad' : 'muted'">{{ state(b.provider)!.text }}</p>
         <p v-if="NEEDS_MODEL.has(b.provider) && !b.model.trim()" class="bad small">{{ t("aiModelNeeded") }}</p>
       </div>
@@ -92,6 +109,7 @@ function move(i: number, by: number) {
       <button class="btn primary" @click="dialog = { target: 'backup' }">{{ t("aiAdd") }}</button>
     </div>
     <label class="check"><input v-model="settings.autoSwitch" type="checkbox" /> {{ t("aiAutoSwitch") }}</label>
+    <p class="hint">{{ t("taskUseHint") }}</p>
     <p class="hint">{{ t("aiKeysNote") }}</p>
 
     <AddAiDialog v-if="dialog" :provider="dialog.provider" :target="dialog.target" @close="dialog = null" />

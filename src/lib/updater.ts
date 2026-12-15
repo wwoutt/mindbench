@@ -7,7 +7,7 @@
 
 import { reactive } from "vue";
 import type { Update } from "@tauri-apps/plugin-updater";
-import { inTauri } from "./bridge";
+import { call, inTauri, openExternal } from "./bridge";
 import { settings } from "./settings";
 
 export const RELEASES_URL = "https://github.com/wwoutt/mindbench/releases";
@@ -25,6 +25,8 @@ export const updates = reactive({
   checkedAt: 0,
   /** "upToDate" after a check that found nothing. */
   upToDate: false,
+  /** The portable Windows version (portable.rs): updates are a new zip, not installed. */
+  portable: false,
 });
 
 let pending: Update | null = null;
@@ -33,6 +35,7 @@ export async function loadVersion(): Promise<void> {
   if (!inTauri) return;
   const { getVersion } = await import("@tauri-apps/api/app");
   updates.current = await getVersion();
+  updates.portable = await call<boolean>("is_portable").catch(() => false);
 }
 
 export async function checkForUpdates(): Promise<void> {
@@ -56,6 +59,8 @@ export async function checkForUpdates(): Promise<void> {
 /** Downloads and installs the update, then restarts Mindbench. Running agents are
  * stopped by the restart; their sessions stay saved by Lumo Code. */
 export async function installUpdate(): Promise<void> {
+  // Installing would put a second, installed copy next to the portable one.
+  if (updates.portable) return openExternal(`${RELEASES_URL}/latest`);
   if (!pending || updates.installing) return;
   updates.installing = true;
   updates.error = "";
