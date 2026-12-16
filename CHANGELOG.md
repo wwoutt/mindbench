@@ -3,7 +3,7 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
-## Unreleased
+## 0.8.2
 
 - Fixed: the phone app couldn't update itself ("Java exception was thrown"): the
   release build left out a piece of Android it needs to hand the download to the
