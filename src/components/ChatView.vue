@@ -166,7 +166,7 @@ function togglePlanFirst() {
       <label v-if="chain.length > 1" class="ai-pick" :title="t('aiInUse')">
         <span class="muted small">AI</span>
         <select :value="agent.aiIndex" :disabled="session.busy || switching" @change="switchAi(Number(($event.target as HTMLSelectElement).value))">
-          <option v-for="(a, i) in chain" :key="i" :value="i">{{ i + 1 }}. {{ aiLabel(a, t("lumoSetting")) }}</option>
+          <option v-for="(a, i) in chain" :key="i" :value="i">{{ i + 1 }}. {{ aiLabel(a, t("lumoSetting")) }}{{ agent.costWord(a) ? ` · ${agent.costWord(a)}` : "" }}</option>
         </select>
       </label>
       <select v-if="routing(chain)" v-model="taskKind" class="task-pick" :title="t('taskKind')" :aria-label="t('taskKind')">
@@ -205,7 +205,10 @@ function togglePlanFirst() {
               {{ it.text }}
             </div>
           </div>
-          <div v-else-if="it.type === 'agent'" class="msg agent"><Markdown :text="it.text" /></div>
+          <template v-else-if="it.type === 'agent'">
+            <div class="msg agent"><Markdown :text="it.text" /></div>
+            <div v-if="it.by" class="msg-by muted">{{ it.by }}</div>
+          </template>
           <details v-else-if="it.type === 'thought'" class="msg thought">
             <summary>{{ t("thought") }}</summary>
             <Markdown :text="it.text" />

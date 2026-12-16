@@ -312,6 +312,36 @@ adds it to `~/.lumo/providers.json` (`base_url` and `api_key_env`, no key). It n
 changes or removes what is there: a provider you set up yourself under the same name
 stays yours, and a file that isn't valid JSON is left alone (Mindbench says so).
 
+Gemini and Lumo Code (0.6.6) don't go together for tools, in Code and in chats: Gemini sends a tool call's
+arguments as `{}` and then whole, Lumo Code glues them into `{}{...}` and the call
+fails. When Mindbench moves on to the next AI by itself it skips Gemini for Lumo Code;
+you can still pick it yourself. Mindbench's own engine handles Gemini fine.
+
+#### Getting the most out of free use
+
+- **Free first** (on by default): free AIs and your own server (Magnitude, Ollama,
+  LM Studio) are tried before paid ones (Claude, OpenAI, an OpenRouter model without
+  `:free`), whatever their place in the list. A paid AI only gets a turn when the
+  free ones are out.
+- **Paid AIs**: *Use*, *Ask first* (once per conversation and AI) or *Never* (moving
+  on by itself skips them too).
+- **One key, more allowance**: at Groq and Gemini every free model has its own daily
+  limit. **+ Add N free … models** adds the ones not in your list yet; that is one
+  account, within their terms. OpenRouter's free models share one limit, so it isn't
+  offered there.
+- **By size** (on by default): AIs left on *All work* go by their size, guessed from
+  the name: small models (up to ~32B, mini, flash-lite, Haiku) get light work, big
+  ones (70B and up, pro, Opus) heavy work. A choice you make yourself wins.
+- **Labels**: every AI in the list says *free*, *paid* or *own server*; a free one
+  how many requests and tokens are left today and when a used-up one is back; one
+  whose free plan may use what you send says so. A paid OpenRouter model with a free
+  version offers to switch to it. Above the list, in the sidebar and on **Usage**:
+  how much free use the whole list has left today. Each answer shows which AI gave it
+  and whether that was free; the AI picker in a conversation says it too.
+
+"Free" means the provider's free plan: a Groq or Gemini key on a paid plan is billed,
+which Mindbench can't see.
+
 #### How much is left
 
 For the AIs in your chain (main and backups) with a free limit, the limits card in the
@@ -697,18 +727,25 @@ it used against the free limits. Chats and keys stay on the phone.
 **From your computer:** instead of typing keys on the phone, take them over (with the
 computer's AIs that the phone can use) from the shared settings file. Share the sync
 folder with the phone through [Syncthing-Fork](https://github.com/Catfriend1/syncthing-android),
-allow Mindbench "All files access" when it asks (Android allows reading that folder
+allow Mindbench "All files access" when it asks (Android allows using that folder
 only so), and enter the computer's sync passphrase once. The phone only reads
-`mindbench-settings.enc`; it never writes to the sync folder. Keys changed on the
-computer come along when you open the app.
+`mindbench-settings.enc`; it never writes it. Keys changed on the computer come
+along when you open the app.
 
 **The computer's conversations:** once linked, **From your computer** on the chats
 screen lists the conversations from the sync folder (decrypted on the phone), with
-search. Open one to read it; **Continue on phone** starts a phone chat with a free AI
-that gets the conversation's text as background: the newest ~12,000 characters, as
-the free AIs allow only a few thousand tokens a minute, without tool calls and their
-output. Code changes stay on the computer. The phone writes nothing in the sync
-folder, so its chats stay on the phone. It is the
+search. Open one and simply type on: there is nothing to claim or copy. The phone's
+first AI with room left answers, and question and answer go into the sync folder as
+the next turn of the same conversation, encrypted, in the conversation's own format.
+Your computer appends them to its session file on its next sync round, so you carry
+on there where the phone left off, and turns made on the computer show up on the
+open phone screen within seconds. Lumo Code's session files are a hash chain; the
+phone's lines continue it (`lumo verify` passes, and Lumo Code signs them along with
+its next turn). On the phone the AI reads and changes no files and runs nothing: it
+gets the conversation's text without tool calls and their output, all of it when it
+fits the AI's request, else a summary of the earlier part (made once and kept on
+the phone) and the rest. While a turn runs on one device, the others wait (a
+notice says where it runs). The phone's own chats stay on the phone. It is the
 same project: `src/main.ts` shows `src/MobileApp.vue` on Android (or with `?mobile` in
 a browser), and the Rust side leaves out what only works on a computer (running Lumo
 Code, the system keyring, self-update). On the phone, secrets are kept in a file in
@@ -753,7 +790,7 @@ itself (`src-tauri/gen/android`) is in the repository; its build output isn't.
 | `src-tauri/src/files.rs` | Project files for `@`, reverting a file, opening files, saving an export |
 | `src-tauri/src/search.rs` | Search in Lumo Code's session files (and, through `vault.rs`, the sync folder) |
 | `src-tauri/src/sync.rs` | Sync folder check, device name, reading a session as steps |
-| `src-tauri/src/vault.rs` | Conversations across devices: encrypted segments, taking over, forks |
+| `src-tauri/src/vault.rs` | Conversations across devices: encrypted segments, taking over, forks, the phone's turns |
 | `src-tauri/examples/vault_cli.rs` | Dev only: `vault.rs` over stdin/stdout, for the dev bridge and tests |
 | `src-tauri/src/share.rs` | Settings and keys shared through the sync folder, encrypted |
 | `src/lib/rpc.ts` | JSON-RPC 2.0 over newline-delimited JSON |
@@ -765,9 +802,11 @@ itself (`src-tauri/gen/android`) is in the repository; its build output isn't.
 | `src/lib/local.ts` | Local models: find, download, use |
 | `src/lib/attachments.ts` | Images, files and `@` mentions in a message |
 | `src/lib/fallback.ts` | Backup AIs: when an AI has run out |
-| `src/lib/freeAis.ts` | Free AIs and their free limits, with sources (for spreading work over them) |
+| `src/lib/freeAis.ts` | Free AIs and their free limits, with sources (for spreading work over them); what an AI costs |
+| `src/lib/freeUse.ts` | How much free use each AI, and the whole list, has left today (for the labels) |
+| `src/components/AiCost.vue`, `FreeToday.vue` | The cost label of an AI, and the free use left today |
 | `src/MobileApp.vue` | The phone app's screens (Android): chats, one chat, the AIs |
-| `src/mobile/phone.ts` | The phone's AIs, chats and use; sending a chat, moving on to the next AI; the computer's conversations as phone chats |
+| `src/mobile/phone.ts` | The phone's AIs, chats and use; sending a chat, moving on to the next AI; going on in the computer's conversations |
 | `src-tauri/src/portable.rs` | The portable Windows version: its data folder next to `mindbench.exe` |
 | `tools/portable/mindbench-portable.txt` | The file that makes the Windows zip portable (and explains it) |
 | `src-tauri/src/phone.rs` | The phone reaching the sync folder: Android's "All files access", finding the folder |

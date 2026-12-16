@@ -3,6 +3,35 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
+## Unreleased
+
+- New: more out of free use. Free AIs and your own server now go before paid ones
+  (**Free first**, on by default), and paid AIs can be set to *Ask first* or *Never*.
+  At Groq and Gemini, where each free model has its own daily limit, one button adds
+  the free models not in your list yet. AIs on *All work* get light or heavy work by
+  their size (guessed from the name). Every AI in the list shows *free*, *paid* or
+  *own server*, how much free use is left today and when it is back; a paid
+  OpenRouter model offers its free version. The free use left over the whole list
+  is shown above it, in the sidebar and on Usage, and each answer says which AI gave
+  it and whether that was free.
+- New: on the phone you go on in your computer's conversations themselves, without
+  claiming or copying them first. Open one under **From your computer** and type: your
+  question and the answer go into the same conversation in the sync folder, and your
+  computer has them on its next sync round, Lumo Code's conversations too (they stay
+  intact: `lumo verify` passes). Turns made on the computer show up on the open phone
+  screen within seconds, and while a turn runs on one device the other waits. On the
+  phone the AI reads no files and runs nothing; a long conversation goes along with
+  its earlier part summed up. This replaces **Continue on phone**, which made a copy
+  that stayed on the phone.
+- Fixed: when Mindbench moved on to Gemini with Lumo Code (in Code or a chat), its first tool call
+  failed ("arguments … were not a valid JSON object: {}{…}") and Gemini then refused
+  the conversation. Gemini sends a tool call's arguments as `{}` and then whole, and
+  Lumo Code glues them together. Moving on by itself now skips Gemini for Lumo Code
+  (you can still pick it yourself); Mindbench's own engine now takes the whole
+  arguments and works with Gemini.
+- Fixed: two of your messages in a row (a question, then "go on" after a switch to
+  another AI) showed as one message after reopening a conversation.
+
 ## 0.6.0
 
 - New: Chat works without Lumo Code: on a computer without it, Mindbench talks to the AI

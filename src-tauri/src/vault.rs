@@ -20,6 +20,11 @@
 // derived from the user's passphrase (Argon2id), so changing the passphrase only
 // rewraps that file. Folder names are keyed hashes of the session ids, so the
 // sync folder shows no titles, paths, project names or session ids.
+//
+// The phone has no Lumo Code and no session files: it opens a conversation from
+// its segments and adds its turns as a new segment after the newest one (see
+// `Vault::append`), in the conversation's own format, so every device simply
+// takes them in.
 
 use crate::share::{derive, hex, now_ms, unhex, M_KIB, P, T};
 use crate::search::{empty_hit, scan_lines, Hit};
@@ -32,6 +37,7 @@ use chacha20poly1305::aead::{Aead, OsRng, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -584,6 +590,96 @@ pub struct Tick {
     pub forks: Vec<Fork>,
     /// Conversations that split this round.
     pub forked: usize,
+}
+
+/// A conversation as the phone opens it: its newest branch.
+#[derive(Serialize, Debug)]
+pub struct Opened {
+    pub steps: Vec<Step>,
+    /// Another device running a turn in it right now.
+    pub busy: Option<String>,
+}
+
+/// A message the phone adds to a conversation.
+#[derive(Deserialize, Debug, Clone, Default)]
+pub struct Said {
+    /// "user" or "assistant".
+    pub kind: String,
+    pub text: String,
+    /// The AI that answered (assistant).
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub model: String,
+    /// Tokens, as the AI counted them (some APIs send fractions).
+    #[serde(default)]
+    pub input: f64,
+    #[serde(default)]
+    pub output: f64,
+}
+
+/// JSON with its keys sorted, without spaces: what Lumo Code hashes.
+fn canonical(v: &Value) -> String {
+    match v {
+        Value::Object(m) => {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            let parts: Vec<String> = keys.iter().map(|k| format!("{}:{}", Value::String((*k).clone()), canonical(&m[*k]))).collect();
+            format!("{{{}}}", parts.join(","))
+        }
+        Value::Array(a) => format!("[{}]", a.iter().map(canonical).collect::<Vec<_>>().join(",")),
+        _ => v.to_string(),
+    }
+}
+
+/// The lines for `said`, to go after `bytes` (a whole session file), in its own
+/// format. Lumo Code's files are a hash chain: each line has `prev`, the hash of
+/// the line before, and `hash`, the SHA-256 of the line's sorted JSON without
+/// `hash` (checked with `lumo verify` and by loading it in Lumo Code, which then
+/// goes on and signs these lines too). The own engine's files have no chain.
+fn lines_after(bytes: &[u8], said: &[Said], device: &str, now: u64) -> Result<Vec<u8>, String> {
+    let lines: Vec<Value> = bytes.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).collect();
+    let (Some(first), Some(last)) = (lines.first(), lines.last()) else { return Err("sync-gone".into()) };
+    let own = first.pointer("/body/engine").and_then(Value::as_str) == Some("mindbench");
+    let mut seq = lines.iter().filter_map(|l| l.get("seq").and_then(Value::as_u64)).max().unwrap_or(0);
+    let mut prev = last.get("hash").and_then(Value::as_str).map(String::from);
+    let mut out = Vec::new();
+    for s in said {
+        let body = match (s.kind.as_str(), own) {
+            ("user", true) => serde_json::json!({ "text": s.text }),
+            ("user", false) => serde_json::json!({ "text": s.text, "context": [], "steer": false }),
+            ("assistant", true) => serde_json::json!({ "text": s.text, "served_by": s.model, "provider": s.provider, "device": device }),
+            ("assistant", false) => serde_json::json!({
+                "text": s.text,
+                "tool_calls": [],
+                "finish": "stop",
+                "served_by": format!("{} · {device}", s.model),
+                "usage": { "prompt_tokens": s.input.round() as u64, "completion_tokens": s.output.round() as u64, "other": {} },
+            }),
+            _ => return Err("bad-turn".into()),
+        };
+        seq += 1;
+        let line = match &prev {
+            Some(p) => {
+                let mut v = serde_json::json!({ "seq": seq, "ts": now, "prev": p, "kind": s.kind, "body": body });
+                let hash = hex(&Sha256::digest(canonical(&v).as_bytes()));
+                v["hash"] = Value::String(hash.clone());
+                prev = Some(hash);
+                v
+            }
+            None => serde_json::json!({ "seq": seq, "ts": now, "kind": s.kind, "body": body }),
+        };
+        out.extend(serde_json::to_vec(&line).map_err(|e| e.to_string())?);
+        out.push(b'\n');
+    }
+    Ok(out)
+}
+
+/// Another device working in this conversation now (this device's own marks are
+/// left out by their tag when they're read, so two phones may share a name).
+fn busy_elsewhere(conv: &Conv) -> Option<String> {
+    let now = now_ms();
+    conv.busy.iter().find(|(_, until)| *until > now).map(|(dev, _)| dev.clone())
 }
 
 struct Round<'a> {
@@ -1163,6 +1259,56 @@ impl Vault {
         Ok(out.unmapped)
     }
 
+    /// A conversation for the phone, read fresh from the sync folder.
+    pub fn open(&self, pass: &dyn Fn() -> Result<String, String>, cid: &str) -> Result<Opened, String> {
+        self.at_tip(pass, cid, |_, conv, _, bytes| Ok(Opened { steps: steps_in(bytes), busy: busy_elsewhere(conv) }))
+    }
+
+    /// Adds the phone's turn to a conversation: a new segment after the newest one,
+    /// which the other devices append to their session file. Refused while another
+    /// device runs a turn in it ("sync-busy:<device>").
+    pub fn append(&self, pass: &dyn Fn() -> Result<String, String>, cid: &str, said: &[Said]) -> Result<Opened, String> {
+        self.at_tip(pass, cid, |round, conv, leaf, bytes| {
+            if let Some(dev) = busy_elsewhere(conv) {
+                return Err(format!("sync-busy:{dev}"));
+            }
+            let now = now_ms();
+            let data = lines_after(bytes, said, &self.me, now)?;
+            let start = bytes.len() as u64;
+            let ts = now.max(conv.segs[leaf].ts + 1);
+            let head = SegHead { parent: Some(leaf.to_string()), start, ts, dev: self.me.clone(), meta: None, trivial: false };
+            let id = round.write_seg(cid, &head, &data)?;
+            conv.segs.insert(id, Seg { parent: Some(leaf.to_string()), start, len: data.len() as u64, ts, dev: self.me.clone(), trivial: false });
+            let mut all = bytes.to_vec();
+            all.extend(data);
+            Ok(Opened { steps: steps_in(&all[..]), busy: None })
+        })
+    }
+
+    /// Runs `f` on a conversation's newest branch (its last segment and its bytes),
+    /// after reading what's new in the sync folder. Writes nothing of this device's
+    /// own: the phone has no session files.
+    fn at_tip<R>(&self, pass: &dyn Fn() -> Result<String, String>, cid: &str, f: impl FnOnce(&Round, &mut Conv, &str, &[u8]) -> Result<R, String>) -> Result<R, String> {
+        if cid.len() != 32 || !cid.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("bad-path".into());
+        }
+        if read_vault(&self.root)?.is_none() {
+            return Err("sync-no-vault".into());
+        }
+        let key = self.key(pass)?;
+        let args = TickArgs::default();
+        let round = Round { v: self, key: &key, args: &args, convs_dir: self.root.join(CONVS) };
+        with_state(&self.state_dir, &key, |st| {
+            round.pull(st, &mut Tick::default())?;
+            let conv = st.convs.get_mut(cid).ok_or("sync-gone")?;
+            let leaf = main_leaf(conv).ok_or("sync-gone")?;
+            let bytes = chain_to(conv, &leaf).and_then(|chain| round.chain_bytes(cid, &chain)).ok_or("sync-gone")?;
+            let r = f(&round, conv, &leaf, &bytes);
+            st.dirty = true;
+            r
+        })?
+    }
+
     pub fn read_fork(&self, pass: &dyn Fn() -> Result<String, String>, file: &str) -> Result<Vec<Step>, String> {
         if !safe_file_name(file) {
             return Err("bad-path".into());
@@ -1208,6 +1354,18 @@ pub async fn vault_tick(app: tauri::AppHandle, dir: String, device: String, args
 #[tauri::command]
 pub async fn vault_browse(app: tauri::AppHandle, dir: String, device: String) -> Result<Vec<Remote>, String> {
     blocking(move || vault(&app, &dir, &device)?.browse(&crate::share::passphrase)).await
+}
+
+/// A conversation for the phone (see `Vault::open`).
+#[tauri::command]
+pub async fn vault_open(app: tauri::AppHandle, dir: String, device: String, id: String) -> Result<Opened, String> {
+    blocking(move || vault(&app, &dir, &device)?.open(&crate::share::passphrase, &id)).await
+}
+
+/// The phone's turn in a conversation (see `Vault::append`).
+#[tauri::command]
+pub async fn vault_append(app: tauri::AppHandle, dir: String, device: String, id: String, said: Vec<Said>) -> Result<Opened, String> {
+    blocking(move || vault(&app, &dir, &device)?.append(&crate::share::passphrase, &id, &said)).await
 }
 
 #[tauri::command]
@@ -1596,6 +1754,82 @@ mod tests {
         assert_eq!(phone.search(&pass, "telefoon").unwrap().len(), 1);
         assert_eq!(snapshot(&base.join("sync")), before, "the phone wrote nothing in the sync folder");
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn the_phone_goes_on_in_the_same_conversation() {
+        let base = temp("phoneturn");
+        std::fs::create_dir_all(base.join("sync")).unwrap();
+        let a = Dev::new(&base, "laptop");
+        let phone = Vault { root: base.join("sync"), sessions: base.join("none"), state_dir: base.join("phone"), me: "Telefoon".into() };
+        let f = "1_dddd.jsonl";
+        let sid = "dddd-1";
+        std::fs::create_dir_all(a.file(f).parent().unwrap()).unwrap();
+        a.append(f, &start(&a.project.to_string_lossy(), sid, "Hoi"));
+        a.append(f, &line(2, "assistant", "Hallo."));
+        a.tick(&[]);
+
+        let id = phone.browse(&pass).unwrap()[0].id.clone();
+        let opened = phone.open(&pass, &id).unwrap();
+        assert_eq!((opened.steps.len(), opened.busy), (2, None));
+        let said = [
+            Said { kind: "user".into(), text: "En nu?".into(), ..Said::default() },
+            Said { kind: "assistant".into(), text: "Zo verder.".into(), provider: "groq".into(), model: "m".into(), ..Said::default() },
+        ];
+        let after = phone.append(&pass, &id, &said).unwrap();
+        assert_eq!(after.steps.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Hoi", "Hallo.", "En nu?", "Zo verder."]);
+
+        // The laptop takes the phone's turn into its own file and goes on after it.
+        let t = a.tick(&[]);
+        assert_eq!(t.changed.len(), 1);
+        assert_eq!(t.others, vec![Elsewhere { sid: sid.into(), device: "Telefoon".into() }]);
+        let text = a.read(f);
+        let seqs: Vec<u64> = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["seq"].as_u64().unwrap()).collect();
+        assert_eq!(seqs, [0, 1, 2, 3, 4]);
+        assert!(text.ends_with("\n") && text.contains("Zo verder."));
+        a.append(f, &line(5, "user", "Terug op de laptop"));
+        assert_eq!(a.tick(&[]).pushed, 1);
+        assert_eq!(phone.open(&pass, &id).unwrap().steps.len(), 5);
+
+        // While the laptop runs a turn, the phone waits.
+        a.v.busy(&pass, sid, true).unwrap();
+        assert_eq!(phone.open(&pass, &id).unwrap().busy.as_deref(), Some("laptop"));
+        assert_eq!(phone.append(&pass, &id, &said[..1]).unwrap_err(), "sync-busy:laptop");
+        a.v.busy(&pass, sid, false).unwrap();
+        assert!(phone.append(&pass, &id, &said[..1]).is_ok());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn the_phone_keeps_lumo_codes_hash_chain() {
+        // A Lumo Code file: each line's hash is over its sorted JSON without `hash`.
+        let mut first = serde_json::json!({ "seq": 0, "ts": 1, "prev": "0".repeat(64), "kind": "session", "body": { "cwd": "/w", "session_id": "s" } });
+        first["hash"] = Value::String(hex(&Sha256::digest(canonical(&first).as_bytes())));
+        let bytes = format!("{first}\n");
+        let said = [
+            Said { kind: "user".into(), text: "Vraag é \"x\"".into(), ..Said::default() },
+            Said { kind: "assistant".into(), text: "Antwoord".into(), provider: "groq".into(), model: "m".into(), input: 3.0, output: 4.25 },
+        ];
+        let out = lines_after(bytes.as_bytes(), &said, "Telefoon", 50).unwrap();
+        let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let mut prev = first["hash"].as_str().unwrap().to_string();
+        for (i, l) in lines.iter().enumerate() {
+            assert_eq!((l["seq"].as_u64(), l["prev"].as_str()), (Some(i as u64 + 1), Some(prev.as_str())));
+            let mut without = l.clone();
+            without.as_object_mut().unwrap().remove("hash");
+            assert_eq!(l["hash"].as_str().unwrap(), hex(&Sha256::digest(canonical(&without).as_bytes())));
+            prev = l["hash"].as_str().unwrap().to_string();
+        }
+        assert_eq!(lines[0]["body"], serde_json::json!({ "text": "Vraag é \"x\"", "context": [], "steer": false }));
+        assert_eq!(lines[1]["body"]["served_by"], "m · Telefoon");
+        assert_eq!(lines[1]["body"]["usage"]["completion_tokens"], 4);
+        // Sorted keys, no spaces, characters as they are (as Lumo Code hashes them).
+        assert_eq!(canonical(&serde_json::json!({ "b": [1, { "d": "é", "c": null }], "a": true })), r#"{"a":true,"b":[1,{"c":null,"d":"é"}]}"#);
+        // The own engine's files: no chain, its own message format.
+        let own = "{\"seq\":0,\"ts\":1,\"kind\":\"session\",\"body\":{\"cwd\":\"/w\",\"session_id\":\"s\",\"engine\":\"mindbench\"}}\n";
+        let out: Value = serde_json::from_slice(lines_after(own.as_bytes(), &said[1..], "Telefoon", 50).unwrap().trim_ascii_end()).unwrap();
+        assert_eq!(out, serde_json::json!({ "seq": 1, "ts": 50, "kind": "assistant", "body": { "text": "Antwoord", "served_by": "m", "provider": "groq", "device": "Telefoon" } }));
+        assert_eq!(lines_after(own.as_bytes(), &[Said { kind: "tool".into(), ..Said::default() }], "T", 1).unwrap_err(), "bad-turn");
     }
 
     #[test]

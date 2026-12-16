@@ -1,13 +1,16 @@
 <!-- Mindbench. Copyright (C) 2026 wwoutt. GPL-3.0-or-later. -->
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { call } from "../lib/bridge";
 import { loadModels, modelLists, providerInfo, setupProblem } from "../lib/ai";
 import { NEEDS_MODEL, PROVIDER_NAMES } from "../lib/fallback";
 import { t } from "../lib/i18n";
-import { PROVIDERS, settings } from "../lib/settings";
-import type { TaskUse } from "../lib/tasks";
+import { freeModelsOf } from "../lib/freeAis";
+import { PROVIDERS, aiChain, settings } from "../lib/settings";
+import { sizeOf, type TaskUse } from "../lib/tasks";
 import AddAiDialog from "./AddAiDialog.vue";
+import AiCost from "./AiCost.vue";
+import FreeToday from "./FreeToday.vue";
 
 const lumoProvider = ref("");
 /** The open "add or change an AI" dialog. */
@@ -45,6 +48,27 @@ const USES: { value: TaskUse; label: "taskUseAll" | "taskUseLight" | "taskUseHea
   { value: "heavy", label: "taskUseHeavy" },
 ];
 
+/** Per provider in the list whose free limits count per model: the free models not
+ *  in the list yet, each one more daily allowance with the same key. */
+const moreFree = computed(() => {
+  const chain = aiChain(settings);
+  return [...new Set(chain.map((e) => e.provider))].flatMap((p) => {
+    const have = new Set(chain.filter((e) => e.provider === p).map((e) => e.model.trim().replace(/^models\//, "")));
+    const models = freeModelsOf(p, modelLists[p]?.models ?? []).filter((m) => !have.has(m.replace(/^models\//, "")));
+    return models.length ? [{ provider: p, models }] : [];
+  });
+});
+
+function addFree(x: { provider: string; models: string[] }) {
+  for (const model of x.models) settings.backups.push({ provider: x.provider, model });
+}
+
+/** "By size: light work" for an AI on "all work" whose size the name tells. */
+function guess(use: TaskUse | undefined, model: string): string {
+  const size = settings.bySize && (use ?? "all") === "all" ? sizeOf(model) : null;
+  return size ? t("bySizeGuess", { use: t(size === "light" ? "taskUseLight" : "taskUseHeavy") }) : "";
+}
+
 function move(i: number, by: number) {
   const j = i + by;
   if (j < 0 || j >= settings.backups.length) return;
@@ -57,6 +81,7 @@ function move(i: number, by: number) {
   <div id="ai-chain" class="card">
     <h2>{{ t("aiChainTitle") }}</h2>
     <p class="hint">{{ t("aiChainDesc") }}</p>
+    <FreeToday />
 
     <div class="ai-row main">
       <span class="ai-num">1</span>
@@ -73,7 +98,9 @@ function move(i: number, by: number) {
         <label class="row small ai-use">
           {{ t("taskUse") }}
           <select v-model="settings.mainUse"><option v-for="u in USES" :key="u.value" :value="u.value">{{ t(u.label) }}</option></select>
+          <span class="muted">{{ guess(settings.mainUse, settings.model) }}</span>
         </label>
+        <AiCost :provider="real(settings.provider)" :model="settings.model" :models="modelLists[settings.provider]?.models" @use-free="(m) => (settings.model = m)" />
         <p v-if="state(settings.provider)" class="small" :class="state(settings.provider)!.bad ? 'bad' : 'muted'">{{ state(settings.provider)!.text }}</p>
         <p v-if="NEEDS_MODEL.has(settings.provider) && !settings.model.trim()" class="bad small">{{ t("aiModelNeeded") }}</p>
       </div>
@@ -99,7 +126,9 @@ function move(i: number, by: number) {
           <select :value="b.use ?? 'all'" @change="b.use = ($event.target as HTMLSelectElement).value as TaskUse">
             <option v-for="u in USES" :key="u.value" :value="u.value">{{ t(u.label) }}</option>
           </select>
+          <span class="muted">{{ guess(b.use, b.model) }}</span>
         </label>
+        <AiCost :provider="b.provider" :model="b.model" :models="modelLists[b.provider]?.models" @use-free="(m) => (b.model = m)" />
         <p v-if="state(b.provider)" class="small" :class="state(b.provider)!.bad ? 'bad' : 'muted'">{{ state(b.provider)!.text }}</p>
         <p v-if="NEEDS_MODEL.has(b.provider) && !b.model.trim()" class="bad small">{{ t("aiModelNeeded") }}</p>
       </div>
@@ -107,8 +136,22 @@ function move(i: number, by: number) {
 
     <div class="row">
       <button class="btn primary" @click="dialog = { target: 'backup' }">{{ t("aiAdd") }}</button>
+      <button v-for="x in moreFree" :key="x.provider" class="btn" :title="t('freeMoreWhy', { name: name(x.provider) })" @click="addFree(x)">
+        {{ t("freeMoreAdd", { n: x.models.length, name: name(x.provider) }) }}
+      </button>
     </div>
+    <p v-if="moreFree.length" class="hint">{{ t("freeMoreWhy", { name: moreFree.map((x) => name(x.provider)).join(", ") }) }}</p>
     <label class="check"><input v-model="settings.autoSwitch" type="checkbox" /> {{ t("aiAutoSwitch") }}</label>
+    <label class="check"><input v-model="settings.freeFirst" type="checkbox" /> {{ t("freeFirst") }}</label>
+    <label class="check"><input v-model="settings.bySize" type="checkbox" /> {{ t("bySize") }}</label>
+    <label class="row small">
+      {{ t("paidUse") }}
+      <select v-model="settings.paidUse">
+        <option value="yes">{{ t("paidUseYes") }}</option>
+        <option value="ask">{{ t("paidUseAsk") }}</option>
+        <option value="no">{{ t("paidUseNo") }}</option>
+      </select>
+    </label>
     <p class="hint">{{ t("taskUseHint") }}</p>
     <p class="hint">{{ t("aiKeysNote") }}</p>
 

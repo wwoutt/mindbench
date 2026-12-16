@@ -263,11 +263,23 @@ fn add_tool_part(calls: &mut Vec<ToolCall>, part: &Value) {
         call.name = name.to_string();
     }
     match &part["function"]["arguments"] {
+        // A whole object after a whole object (Gemini: `{}`, then the real arguments)
+        // takes its place instead of making `{}{...}`; an empty one adds nothing.
+        Value::String(s) if is_object(&call.arguments) && is_object(s) => {
+            if s.trim() != "{}" {
+                call.arguments = s.clone();
+            }
+        }
         Value::String(s) => call.arguments.push_str(s),
         Value::Null => {}
         // Some servers send the arguments as an object.
         other => call.arguments.push_str(&other.to_string()),
     }
+}
+
+/// Whether `text` is a whole JSON object.
+fn is_object(text: &str) -> bool {
+    serde_json::from_str::<Value>(text).is_ok_and(|v| v.is_object())
 }
 
 /// Gives calls without an id one (the reply to a tool needs it).
@@ -493,6 +505,22 @@ mod tests {
         finish_tool_calls(&mut d.tool_calls);
         assert_eq!(text, vec!["Ik kijk even. "]);
         assert_eq!(plain(&d), vec![call("c0", "search", r#"{"q":"todo"}"#), call("c1", "read_file", r#"{"path":"a.ts"}"#)]);
+    }
+
+    #[test]
+    fn tool_calls_whole_after_an_empty_object() {
+        // Gemini sometimes sends `{}` first and then the whole arguments, under one index and id.
+        let mut d = ChatDone::default();
+        for l in [
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"g1","function":{"name":"read_file","arguments":"{}"}}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"g1","function":{"arguments":"{\"path\":\".\"}"}}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"g1","function":{"arguments":"{}"}}]}}]}"#,
+        ] {
+            read_event(l, &mut d);
+        }
+        finish_tool_calls(&mut d.tool_calls);
+        assert_eq!(plain(&d), vec![call("g1", "read_file", r#"{"path":"."}"#)]);
+        assert!(is_object("{}") && !is_object(r#"{"path":"#) && !is_object("[1]"));
     }
 
     #[test]

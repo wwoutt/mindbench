@@ -272,11 +272,8 @@ export function startUsagePolling() {
   setInterval(() => void refreshUsage(), 5 * 60_000);
 }
 
-export function fmtTokens(n: number): string {
-  if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M";
-  if (n >= 1e3) return (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + "k";
-  return String(n);
-}
+import { fmtTokens } from "./freeUse";
+export { fmtTokens };
 
 // --- limit bars --------------------------------------------------------------
 

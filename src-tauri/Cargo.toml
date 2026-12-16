@@ -24,6 +24,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 argon2 = "0.5"
 chacha20poly1305 = "0.10"
 blake2 = "0.10"
+# Lumo Code's hash chain, for turns the phone adds to a conversation (vault.rs).
+sha2 = "0.10"
 # The own engine (engine.rs): searching and walking project folders.
 regex = "1"
 walkdir = "2"

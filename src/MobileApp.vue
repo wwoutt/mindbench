@@ -2,20 +2,21 @@
 <!-- The phone app (phase 4, step 6). Lumo Code doesn't run on a phone, so this is a
      chat app of its own that talks to the free AIs directly (src/mobile/phone.ts,
      src-tauri/src/chat.rs). Screens: the chats, one chat, the AIs, and the computer's
-     conversations (read from the sync folder) with one of them. -->
+     conversations (from the sync folder), where the phone goes on in one of them. -->
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { call, openExternal } from "./lib/bridge";
 import { aiLabel, PROVIDER_NAMES, type AiEntry } from "./lib/fallback";
 import { freeAi, freeLimits } from "./lib/freeAis";
 import { t } from "./lib/i18n";
 import { allRecords, limitState } from "./lib/limits";
 import {
-  browseComputer, continueOnPhone, deleteChat, newChat, phone, PHONE_PROVIDERS, pullFromComputer, readComputer, searchComputer, send, startPulling, stop, urlFor,
+  browseComputer, chatOf, deleteChat, newChat, openComputer as openRemote, phone, PHONE_PROVIDERS, pullFromComputer, searchComputer, send, sendToComputer, startPulling, stop, urlFor,
   type ComputerHit, type PhoneChat,
 } from "./mobile/phone";
-import type { Remote, Step } from "./lib/sync";
+import type { Remote } from "./lib/sync";
 import Markdown from "./components/Markdown.vue";
+import AiCost from "./components/AiCost.vue";
 
 type Screen = { name: "chats" } | { name: "chat"; id: string } | { name: "ais" } | { name: "computer" } | { name: "conv"; conv: Remote };
 const screen = ref<Screen>(phone.chain.length ? { name: "chats" } : { name: "ais" });
@@ -194,7 +195,13 @@ const hits = ref<ComputerHit[] | null>(null);
 const query = ref("");
 const loading = ref(false);
 const convError = ref("");
-const steps = ref<Step[] | null>(null);
+/** The computer conversation that is open, shown as a chat; null while it loads. */
+const remote = ref<PhoneChat | null>(null);
+/** Another device running a turn in it now. */
+const remoteBusy = ref<string | null>(null);
+const remoteDraft = ref("");
+const remoteList = ref<HTMLElement | null>(null);
+let stepsSeen = 0;
 
 function fail(e: unknown) {
   const code = String(e).replace(/^Error: /, "");
@@ -230,24 +237,52 @@ watch(query, (q) => {
 
 async function openConv(conv: Remote) {
   screen.value = { name: "conv", conv };
-  steps.value = null;
+  remote.value = null;
+  remoteBusy.value = null;
+  stepsSeen = 0;
   convError.value = "";
+  await refresh();
+}
+
+/** Reads the open conversation again: turns from the computer come in while it's open. */
+async function refresh() {
+  const s = screen.value;
+  if (s.name !== "conv" || (remote.value && phone.busy[remote.value.id])) return;
   try {
-    steps.value = await readComputer(conv.id);
+    const opened = await openRemote(s.conv.id);
+    if (screen.value !== s || (remote.value && phone.busy[remote.value.id])) return;
+    // Only when it changed: a notice shown here stays until then.
+    if (!remote.value || opened.steps.length !== stepsSeen) remote.value = chatOf(s.conv, opened.steps);
+    stepsSeen = opened.steps.length;
+    remoteBusy.value = opened.busy;
+    convError.value = "";
   } catch (e) {
     fail(e);
   }
 }
 
+const REFRESH_MS = 5_000;
+let refreshing = 0;
+onMounted(() => (refreshing = window.setInterval(() => document.visibilityState === "visible" && void refresh(), REFRESH_MS)));
+onUnmounted(() => clearInterval(refreshing));
+
+async function submitRemote() {
+  const s = screen.value;
+  const text = remoteDraft.value.trim();
+  if (s.name !== "conv" || !text || !remote.value || phone.busy[remote.value.id] || remoteBusy.value) return;
+  remoteDraft.value = "";
+  // Not saved: the question goes back in the box.
+  if (!(await sendToComputer(s.conv, remote.value, text)) && !remoteDraft.value) remoteDraft.value = text;
+}
+
+watch(
+  () => remote.value?.messages.map((m) => m.content.length).join(","),
+  () => nextTick(() => remoteList.value?.scrollTo({ top: remoteList.value.scrollHeight })),
+);
+
 function openHit(h: ComputerHit) {
   const conv = convs.value?.find((c) => c.id === h.remote?.id);
   if (conv) void openConv(conv);
-}
-
-function goOn() {
-  const s = screen.value;
-  if (s.name !== "conv" || !steps.value) return;
-  screen.value = { name: "chat", id: continueOnPhone(s.conv, steps.value).id };
 }
 
 const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -328,25 +363,28 @@ const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", m
       </div>
     </section>
 
-    <!-- one of the computer's conversations, to read -->
+    <!-- one of the computer's conversations: the phone goes on in it -->
     <section v-else-if="screen.name === 'conv'" class="m-screen">
       <header class="m-bar">
-        <button class="icon-btn" :aria-label="t('mobileBack')" @click="screen = { name: 'computer' }">‹</button>
+        <button class="icon-btn" :aria-label="t('mobileBack')" @click="openComputer">‹</button>
         <div class="m-bar-title">{{ screen.conv.title || screen.conv.name }}</div>
       </header>
-      <div class="m-scroll m-msgs">
+      <div ref="remoteList" class="m-scroll m-msgs">
         <p class="muted small">{{ screen.conv.name }} · {{ screen.conv.device }} · {{ time(screen.conv.ts) }}</p>
         <p v-if="convError" class="bad small">{{ convError }}</p>
-        <p v-else-if="!steps" class="muted small">{{ t("aiChecking") }}</p>
-        <template v-for="(st, i) in steps ?? []" :key="i">
-          <div v-if="st.kind === 'user'" class="m-msg user"><div class="m-text">{{ st.text }}</div></div>
-          <div v-else-if="st.kind === 'assistant' && st.text.trim()" class="m-msg assistant"><Markdown :text="st.text" /></div>
-          <div v-else-if="st.kind === 'tool' || st.tools.length" class="muted small">🔧 {{ st.tools.join(", ") || st.text }}</div>
-        </template>
+        <p v-else-if="!remote" class="muted small">{{ t("aiChecking") }}</p>
+        <div v-for="(m, i) in remote?.messages ?? []" :key="i" class="m-msg" :class="m.role">
+          <div v-if="m.role === 'assistant' && m.ai" class="muted small">{{ m.ai }}</div>
+          <Markdown v-if="m.role === 'assistant'" :text="m.content || '…'" />
+          <div v-else class="m-text">{{ m.content }}</div>
+        </div>
+        <p v-if="remoteBusy" class="small warning">{{ t("syncBusyElsewhere", { device: remoteBusy }) }}</p>
       </div>
-      <div class="m-compose">
-        <button class="btn primary m-wide" :disabled="!steps?.length || !phone.chain.length" @click="goOn">{{ t("mobileContinue") }}</button>
-      </div>
+      <form class="m-compose" @submit.prevent="submitRemote">
+        <textarea v-model="remoteDraft" rows="2" :placeholder="t('mobileAsk')" />
+        <button v-if="remote && phone.busy[remote.id]" type="button" class="btn" @click="stop(remote)">{{ t("mobileStop") }}</button>
+        <button v-else type="submit" class="btn primary" :disabled="!remoteDraft.trim() || !remote || !!remoteBusy || !phone.chain.length">{{ t("mobileSend") }}</button>
+      </form>
     </section>
 
     <!-- the AIs -->
@@ -364,6 +402,7 @@ const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", m
             <button class="icon-btn" :disabled="i === 0" :aria-label="t('aiUp')" @click="moveUp(i)">↑</button>
             <button class="icon-btn" :aria-label="t('remove')" @click="phone.chain.splice(i, 1)">×</button>
           </div>
+          <AiCost :provider="e.provider" :model="e.model" />
           <div class="muted small">{{ usedText(e) }}</div>
         </div>
 

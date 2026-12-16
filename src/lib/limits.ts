@@ -264,6 +264,13 @@ export function firstWithRoom(
   return null;
 }
 
+/** The AI to move on to from `from`: the first with room that isn't skipped, else
+ *  the first that isn't skipped, else `from` itself. */
+export function nextAi(chain: { provider: string; model: string }[], from: number, skip: (i: number) => boolean = () => false, now = new Date()): number {
+  const free = chain.findIndex((_, i) => i >= from && !skip(i));
+  return firstWithRoom(chain, from, now, skip) ?? (free >= 0 ? free : from);
+}
+
 /** The AIs of the chain (main and backups) that have free limits, one per group. */
 export function chainStates(now = new Date()): LimitState[] {
   const records = allRecords();

@@ -137,6 +137,16 @@ describe("room for a turn", () => {
     expect(L.firstWithRoom(chain, 0, now)).toBe(1); // 5 left: too close
   });
 
+  it("picks the next AI to move on to, skipping ones that can't", () => {
+    L.limits.mine = [];
+    const now = new Date("2026-12-14T12:00:00Z");
+    const gemini = [{ provider: "groq", model: GROQ }, { provider: "gemini", model: "gemini-2.5-flash" }, { provider: "lumo", model: "" }];
+    expect(L.nextAi(gemini, 1, (i) => gemini[i].provider === "gemini", now)).toBe(2);
+    expect(L.nextAi(gemini, 1, () => false, now)).toBe(1);
+    // All skipped: stays where it was asked to start.
+    expect(L.nextAi(gemini, 1, () => true, now)).toBe(1);
+  });
+
   it("skips an AI that hit its limit, and comes back when it starts over", () => {
     const t = Date.parse("2026-12-14T12:00:00Z");
     L.noteLimitError("openrouter", "a/b:free", "Rate limit exceeded: free-models-per-day", t);

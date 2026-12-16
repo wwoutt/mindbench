@@ -3,7 +3,8 @@
 
 import { reactive, watch } from "vue";
 import type { AiEntry } from "./fallback";
-import type { TaskUse } from "./tasks";
+import { costOf } from "./freeAis";
+import { useOf, type TaskUse } from "./tasks";
 
 export interface Settings {
   provider: string;
@@ -32,6 +33,15 @@ export interface Settings {
   backups: AiEntry[];
   /** Switch to the next AI by itself; off: show a button instead. */
   autoSwitch: boolean;
+  /** Try free AIs (and your own server) before paid ones, whatever their place in
+   *  the list (`aiChain`). */
+  freeFirst: boolean;
+  /** Turns on a paid AI: go ahead, ask first (once per conversation and AI), or
+   *  never (moving on by itself skips them too). */
+  paidUse: "yes" | "ask" | "no";
+  /** AIs left on "all work" go by their size: small models get light work, big ones
+   *  heavy work (tasks.ts `sizeOf`). */
+  bySize: boolean;
   /** Folder the user syncs between devices (Syncthing, Nextcloud…); "" = off. */
   syncDir: string;
   /** This device's name, shown on the other devices. */
@@ -63,6 +73,9 @@ const defaults: Settings = {
   mainUse: "all",
   backups: [],
   autoSwitch: true,
+  freeFirst: true,
+  paidUse: "yes",
+  bySize: true,
   syncDir: "",
   deviceName: "",
   projectLinks: {},
@@ -84,9 +97,17 @@ export function saveSettings() {
   localStorage.setItem("mindbench.settings", JSON.stringify(settings));
 }
 
-/** The main AI and then the backups, in the order they are tried. */
-export function aiChain(s: Settings): AiEntry[] {
-  return [{ provider: s.provider, model: s.model, use: s.mainUse }, ...s.backups.filter((b) => b.provider)];
+/** The main AI and then the backups, in the order they are tried: with `freeFirst`
+ *  the paid ones after all others, each group in the list's order. With `bySize`,
+ *  what each is for (`use`) as `useOf` says. */
+export function aiChain(s: Pick<Settings, "provider" | "model" | "mainUse" | "backups" | "freeFirst" | "bySize">): AiEntry[] {
+  const all = [{ provider: s.provider, model: s.model, use: s.mainUse }, ...s.backups.filter((b) => b.provider)].map((e) => ({
+    ...e,
+    use: useOf(e, s.bySize),
+  }));
+  if (!s.freeFirst) return all;
+  const paid = (e: AiEntry) => costOf(e.provider, e.model) === "paid";
+  return [...all.filter((e) => !paid(e)), ...all.filter(paid)];
 }
 
 /** The `lumo` options that go before `acp`, and the environment, for these

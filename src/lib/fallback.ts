@@ -50,6 +50,12 @@ const NOT_SET_UP =
 
 export type SwitchReason = "limit" | "setup";
 
+/** AIs Lumo Code can't work with: Gemini's OpenAI layer sometimes sends a tool
+ *  call's arguments as `{}` and then whole, and Lumo Code (0.6.6) glues them into
+ *  `{}{...}`, which fails, after which Gemini refuses the conversation. Moving on
+ *  by itself skips them for Lumo Code; Mindbench's own engine handles them. */
+export const lumoTrips = (e: { provider: string }) => e.provider === "gemini";
+
 /** Why this error means "try the next AI", or null when it doesn't. */
 export function switchReason(message: string): SwitchReason | null {
   if (OUT_OF_TOKENS.test(message)) return "limit";

@@ -481,3 +481,13 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); 
 .push-right { margin-left: auto; }
 p.warning { color: var(--accent); }
 .no-ai { width: min(520px, 100%); text-align: left; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; margin-top: 12px; }
+
+/* What an AI costs (AiCost.vue, FreeToday.vue) and who answered. */
+.ai-cost { margin: 4px 0 0; }
+.ai-cost .cost-tag { font-weight: 600; }
+.ai-cost.free .cost-tag, .ai-cost.own .cost-tag { color: var(--good); }
+.ai-cost.paid .cost-tag { color: var(--accent); }
+.warning-text { color: var(--accent); }
+.free-today { margin: 6px 0; }
+.free-today.compact { margin: 4px 0 0; font-size: 11.5px; }
+.msg-by { margin: -4px 0 8px; font-size: 11.5px; }

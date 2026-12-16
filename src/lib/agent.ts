@@ -28,15 +28,17 @@ import {
   addUserMessage,
   applyUpdate,
   emptyTranscript,
+  stampAnswer,
   upsertTool,
   type ToolState,
   type TranscriptState,
   type UserAttachment,
 } from "./transcript";
 import { agentLaunch, aiChain, settings } from "./settings";
-import { aiLabel, retryNotice, switchOnRetry, switchReason, type AiEntry } from "./fallback";
+import { aiLabel, lumoTrips, retryNotice, switchOnRetry, switchReason, type AiEntry } from "./fallback";
 import { notePlanError, refreshUsageSoon, usage } from "./usage";
-import { firstWithRoom, noteLimitError } from "./limits";
+import { firstWithRoom, nextAi, noteLimitError } from "./limits";
+import { costOf } from "./freeAis";
 import { classifyTask, fits, routing, taskKinds, type TaskKind } from "./tasks";
 import { LONG_TASK_MS, notify } from "./notify";
 import { t } from "./i18n";
@@ -236,7 +238,48 @@ export class AgentConnection {
   }
 
   get hasNextAi(): boolean {
-    return this.aiIndex + 1 < aiChain(settings).length;
+    return aiChain(settings).some((e, i) => i > this.aiIndex && !this.unfit(e));
+  }
+
+  /** An AI this process doesn't move on to by itself: Lumo Code can't work with it
+   *  (see `lumoTrips`; the own engine can). */
+  unfit(e: AiEntry): boolean {
+    return (!engine.direct && lumoTrips(e)) || (settings.paidUse === "no" && this.paid(e));
+  }
+
+  /** Whether this AI costs money per use (Lumo Code's own setting counts as the
+   *  provider set there). */
+  paid(e: AiEntry): boolean {
+    return costOf(e.provider || usage.lumoDefault, e.model) === "paid";
+  }
+
+  /** "free", "paid" or "own server" for this AI; "" when not known. */
+  costWord(e: AiEntry): string {
+    const c = costOf(e.provider || usage.lumoDefault, e.model);
+    return c === "free" ? t("costFree") : c === "paid" ? t("costPaid") : c === "own" ? t("costOwn") : "";
+  }
+
+  /** Paid AIs said yes to, per conversation: "<session>/<provider>/<model>". */
+  private paidOk = new Set<string>();
+
+  /** Why this turn isn't sent to the AI in use, or null: it is paid and the
+   *  settings say never, or ask and the answer is no. */
+  private paidRefused(s: SessionView): string | null {
+    const ai = this.ai;
+    if (settings.paidUse === "yes" || !this.paid(ai)) return null;
+    const name = aiLabel(ai, t("lumoSetting"));
+    if (settings.paidUse === "no") return t("paidNever", { ai: name });
+    const key = `${s.id}/${ai.provider}/${ai.model.trim()}`;
+    if (this.paidOk.has(key)) return null;
+    if (!confirm(t("paidAsk", { ai: name }))) return t("paidDeclined", { ai: name });
+    this.paidOk.add(key);
+    return null;
+  }
+
+  /** The AI to move on to after this one. */
+  private nextAi(): number {
+    const chain = aiChain(settings);
+    return nextAi(chain, this.aiIndex + 1, (i) => this.unfit(chain[i]));
   }
 
   /** Restarts Lumo Code with AI number `index` of the chain. Sessions are loaded
@@ -258,7 +301,7 @@ export class AgentConnection {
     const route = kind !== null && routing(chain);
     if ((!settings.autoSwitch && !route) || [...this.sessions.values()].some((x) => x.busy)) return null;
     const now = new Date();
-    const parked = (i: number) => this.isParked(chain[i]);
+    const parked = (i: number) => this.isParked(chain[i]) || this.unfit(chain[i]);
     const notForTask = (i: number) => parked(i) || !fits(chain[i], kind);
     // Without routing: the first with room. With it: the first with room meant for
     // this kind of work, else (all of those out) the first with room at all.
@@ -305,8 +348,8 @@ export class AgentConnection {
   private async continueOnNextAi(s: SessionView, why: string): Promise<void> {
     const from = aiLabel(this.ai, t("lumoSetting"));
     this.park(this.ai);
-    // The next one with room left; if none has, simply the next one.
-    await this.useAi(firstWithRoom(aiChain(settings), this.aiIndex + 1) ?? this.aiIndex + 1);
+    // The next one with room left; if none has, simply the next one (not one Lumo Code can't use).
+    await this.useAi(this.nextAi());
     const to = aiLabel(this.ai, t("lumoSetting"));
     await this.loadSession(s.id);
     addNotice(s.state, "warning", t("aiSwitched", { from, to }), why);
@@ -470,7 +513,7 @@ export class AgentConnection {
           if (!(settings.autoSwitch && this.hasNextAi && switchReason(msg))) throw e;
           const from = aiLabel(this.ai, t("lumoSetting"));
           this.park(this.ai);
-          await this.useAi(firstWithRoom(aiChain(settings), this.aiIndex + 1) ?? this.aiIndex + 1);
+          await this.useAi(this.nextAi());
           addNotice(s.state, "warning", t("aiSwitched", { from, to: aiLabel(this.ai, t("lumoSetting")) }), msg);
         }
       }
@@ -554,7 +597,12 @@ export class AgentConnection {
     if (!s.loaded) await this.loadSession(s.id);
     if (mode && s.state.currentModeId !== mode) await this.setOption(s, "mode", mode);
     if (moved) addNotice(s.state, "info", moved);
+    const refused = this.paidRefused(s);
     addUserMessage(s.state, text, shown);
+    if (refused) {
+      addNotice(s.state, "warning", refused, t("paidNotSent"));
+      return;
+    }
     s.busy = true;
     const started = Date.now();
     s.state.canSwitchAi = false;
@@ -583,6 +631,9 @@ export class AgentConnection {
       }
     } finally {
       s.busy = false;
+      // Who answered: the own engine's AI for its conversations, else the one in use.
+      const by = (this.ownIds.has(s.id) ? this.own?.ai : null) ?? this.ai;
+      stampAnswer(s.state, t("answeredBy", { ai: aiLabel(by, t("lumoSetting")), cost: this.costWord(by) || "?" }));
       refreshUsageSoon();
       if (Date.now() - started >= LONG_TASK_MS) {
         const title = this.sessionList.find((x) => x.sessionId === s.id)?.title ?? text;
@@ -643,14 +694,14 @@ export async function agentFor(cwd: string, extraArgs: string[] = []): Promise<A
  *  when that AI can't even start (no key set up, say), with the next one. */
 async function startWithRoom(a: AgentConnection): Promise<void> {
   const chain = aiChain(settings);
-  if (settings.autoSwitch) a.aiIndex = firstWithRoom(chain, 0, new Date(), (i) => a.isParked(chain[i])) ?? a.aiIndex;
+  if (settings.autoSwitch) a.aiIndex = firstWithRoom(chain, 0, new Date(), (i) => a.isParked(chain[i]) || a.unfit(chain[i])) ?? a.aiIndex;
   for (;;) {
     try {
       return await a.start();
     } catch (e) {
       if (!(settings.autoSwitch && a.hasNextAi && switchReason(a.errorText || errorMessage(e)))) throw e;
       a.park(a.ai);
-      a.aiIndex = firstWithRoom(chain, a.aiIndex + 1) ?? a.aiIndex + 1;
+      a.aiIndex = nextAi(chain, a.aiIndex + 1, (i) => a.unfit(chain[i]));
     }
   }
 }

@@ -29,6 +29,27 @@ export function classifyTask(text: string, attachments = 0): TaskKind | null {
   return null;
 }
 
+/** How big a model is, guessed from its name: small ones (a few billion parameters,
+ *  "mini", "flash-lite", Haiku) for light work, big ones (70B and up, "pro", Opus)
+ *  for heavy work; null when the name doesn't say. */
+export function sizeOf(model: string): TaskKind | null {
+  const m = model.toLowerCase();
+  const b = [...m.matchAll(/(\d+(?:\.\d+)?)b\b/g)].map((x) => Number(x[1]));
+  if (b.length) {
+    const n = Math.max(...b);
+    return n <= 32 ? "light" : n >= 60 ? "heavy" : null;
+  }
+  if (/\b(mini|nano|small|tiny|lite|haiku)\b|flash-lite|-8b/.test(m)) return "light";
+  if (/\b(pro|opus|large|max|ultra)\b/.test(m)) return "heavy";
+  return null;
+}
+
+/** What an AI is for: set by hand, else (with `bySize`) its size, else all work. */
+export function useOf(e: Pick<AiEntry, "use" | "model">, bySize: boolean): TaskUse {
+  if (e.use && e.use !== "all") return e.use;
+  return (bySize && sizeOf(e.model)) || "all";
+}
+
 /** Whether an AI of the chain is meant for this kind of work. */
 export function fits(e: Pick<AiEntry, "use">, kind: TaskKind | null): boolean {
   return !kind || !e.use || e.use === "all" || e.use === kind;

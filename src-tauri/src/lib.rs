@@ -458,6 +458,8 @@ pub fn run() {
             ai::ai_set_url,
             portable::is_portable,
             vault::vault_browse,
+            vault::vault_open,
+            vault::vault_append,
             phone::phone_find_sync,
             phone::phone_files_access,
             phone::phone_files_ask,

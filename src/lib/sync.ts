@@ -94,11 +94,11 @@ export async function loadPeople(): Promise<void> {
 /** The settings shared between devices. Paths (sync folder, lumo, projects) and
  *  the device name stay per device. */
 const SHARED = [
-  "provider", "model", "mainUse", "backups", "autoSwitch", "privacy", "localOnly", "webSearch",
+  "provider", "model", "mainUse", "backups", "autoSwitch", "freeFirst", "paidUse", "bySize", "privacy", "localOnly", "webSearch",
   "reasoning", "fullReplies", "notify", "autoUpdate", "dailyBudget", "weeklyBudget", "magnitudeUrl",
 ] as const satisfies readonly (keyof Settings)[];
 /** The ones that change how Lumo Code starts: taking them over restarts it. */
-const LAUNCH = ["provider", "model", "backups", "privacy", "localOnly", "webSearch", "reasoning", "fullReplies"];
+const LAUNCH = ["provider", "model", "backups", "freeFirst", "privacy", "localOnly", "webSearch", "reasoning", "fullReplies"];
 const APPLIED = "mindbench.sharedApplied";
 /** How often a round runs; Syncthing adds its own delay (see README). */
 const EVERY_MS = 2_000;

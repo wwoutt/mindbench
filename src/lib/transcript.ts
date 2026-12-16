@@ -49,7 +49,7 @@ export interface UserAttachment {
 
 export type Item =
   | { type: "user"; key: number; text: string; attachments?: UserAttachment[] }
-  | { type: "agent"; key: number; text: string }
+  | { type: "agent"; key: number; text: string; by?: string }
   | { type: "thought"; key: number; text: string }
   | { type: "tool"; key: number; tool: ToolState }
   | { type: "notice"; key: number; severity: string; title: string; description?: string | null }
@@ -201,8 +201,17 @@ export function applyUpdate(s: TranscriptState, u: SessionUpdate): void {
 
 /** A replayed part of the user's message: images and files become attachments,
  *  links to mentioned files are left out (the `@path` is in the text already). */
+/** A message of the user's, as a conversation is loaded again. Lumo Code and the
+ *  own engine send each message's text as one piece, so text after text is a new
+ *  message (two in a row: a question, then "go on" after a switch to another AI);
+ *  an attachment goes with the message before it. */
 function userChunk(s: TranscriptState, block: ContentBlock) {
-  if (block.type === "text") return appendChunk(s, "user", block.text);
+  if (block.type === "text") {
+    const last = s.items[s.items.length - 1];
+    if (last?.type === "user" && !last.text) last.text = block.text;
+    else s.items.push({ type: "user", key: nextKey(), text: block.text });
+    return;
+  }
   if (block.type === "resource_link") return;
   let last = s.items[s.items.length - 1];
   if (!last || last.type !== "user") {
@@ -222,6 +231,18 @@ function userChunk(s: TranscriptState, block: ContentBlock) {
 /** The user's own prompt, shown at once (the agent doesn't echo it back live). */
 export function addUserMessage(s: TranscriptState, text: string, attachments?: UserAttachment[]): void {
   s.items.push({ type: "user", key: nextKey(), text, ...(attachments?.length ? { attachments } : {}) });
+}
+
+/** Marks the last answer of the turn with the AI that gave it ("Groq · … · free"). */
+export function stampAnswer(s: TranscriptState, by: string): void {
+  for (let i = s.items.length - 1; i >= 0; i--) {
+    const it = s.items[i];
+    if (it.type === "user") return;
+    if (it.type === "agent") {
+      it.by ??= by;
+      return;
+    }
+  }
 }
 
 export function addNotice(s: TranscriptState, severity: string, title: string, description?: string): void {

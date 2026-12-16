@@ -595,6 +595,8 @@ const commands = {
   vault_busy: ({ dir, device, sessionId, on }) => vaultCall({ cmd: "busy", dir, device, sessionId, on }),
   vault_browse: ({ dir, device }) => vaultCall({ cmd: "browse", dir, device }),
   vault_read: ({ dir, device, id }) => vaultCall({ cmd: "read", dir, device, id }),
+  vault_open: ({ dir, device, id }) => vaultCall({ cmd: "open", dir, device, id }),
+  vault_append: ({ dir, device, id, said }) => vaultCall({ cmd: "append", dir, device, id, said }),
   vault_search: ({ dir, device, query }) => vaultCall({ cmd: "search", dir, device, query }),
   vault_usage: ({ dir, device, mine }) => vaultCall({ cmd: "usage", dir, device, mine }),
   // No network from the dev bridge: the tier is unknown.

@@ -3,14 +3,18 @@
 //
 // The phone app's own state (phase 4, steps 6b-6d): its AIs in order, its chats,
 // the model replies of the last day (for the free limits) and the sync folder it
-// takes keys from and reads the computer's conversations in (never writes). Kept on the phone only (localStorage); keys are not here but on
-// the Rust side (secrets.rs).
+// takes keys from and has the computer's conversations in. Kept on the phone only
+// (localStorage); keys are not here but on the Rust side (secrets.rs). The phone
+// goes on in the computer's conversations themselves: its turns go into the sync
+// folder as part of the same conversation (vault.rs `Vault::append`).
 
 import { reactive, watch } from "vue";
 import { call, on } from "../lib/bridge";
 import { aiLabel, switchReason, type AiEntry } from "../lib/fallback";
 import { t } from "../lib/i18n";
-import { firstWithRoom, limits, noteLimitError, type UseRecord } from "../lib/limits";
+import { budget, fit, squeeze, summaryRequest, totalTokens, turnStart } from "../lib/context";
+import type { ApiMessage } from "../lib/direct";
+import { allRecords, firstWithRoom, limits, limitState, noteLimitError, type UseRecord } from "../lib/limits";
 import type { Remote, Step } from "../lib/sync";
 
 export interface PhoneMessage {
@@ -46,13 +50,20 @@ interface FromComputer {
 /** The address to send with chat_* for this provider (only Magnitude has one). */
 export const urlFor = (provider: string) => (provider === "magnitude" ? phone.computer.magnitudeUrl || null : null);
 
-function load(): { chain: AiEntry[]; chats: PhoneChat[]; records: UseRecord[]; computer: FromComputer } {
+/** A summary of the earlier part of a computer conversation, for the free AIs'
+ *  small requests: of its first `upto` messages (see `turnsOf`). */
+interface Summary {
+  upto: number;
+  text: string;
+}
+
+function load(): { chain: AiEntry[]; chats: PhoneChat[]; records: UseRecord[]; computer: FromComputer; summaries: Record<string, Summary> } {
   const none = { dir: "", from: null, ts: 0 };
   try {
     const v = JSON.parse(localStorage.getItem(STORE) ?? "{}");
-    return { chain: v.chain ?? [], chats: v.chats ?? [], records: v.records ?? [], computer: v.computer ?? none };
+    return { chain: v.chain ?? [], chats: v.chats ?? [], records: v.records ?? [], computer: v.computer ?? none, summaries: v.summaries ?? {} };
   } catch {
-    return { chain: [], chats: [], records: [], computer: none };
+    return { chain: [], chats: [], records: [], computer: none, summaries: {} };
   }
 }
 
@@ -66,12 +77,13 @@ export const phone = reactive({
 limits.mine = phone.records;
 
 watch(
-  () => [phone.chain, phone.chats, phone.records, phone.computer],
+  () => [phone.chain, phone.chats, phone.records, phone.computer, phone.summaries],
   () => {
     const cutoff = Date.now() - KEEP_MS;
     if (phone.records.some((r) => r.ts < cutoff)) phone.records = phone.records.filter((r) => r.ts >= cutoff);
     limits.mine = phone.records;
-    localStorage.setItem(STORE, JSON.stringify({ chain: phone.chain, chats: phone.chats, records: phone.records, computer: phone.computer }));
+    const { chain, chats, records, computer, summaries } = phone;
+    localStorage.setItem(STORE, JSON.stringify({ chain, chats, records, computer, summaries }));
   },
   { deep: true },
 );
@@ -90,7 +102,19 @@ export function deleteChat(id: string) {
 
 // Pieces of replies coming in, by request id.
 const pieces = new Map<string, (text: string) => void>();
-let listening = false;
+let listening: Promise<unknown> | null = null;
+const listen = () => (listening ??= on<{ id: string; text: string }>("chat-delta", (p) => pieces.get(p.id)?.(p.text)));
+
+type Done = { model: string; input: number; output: number; cancelled: boolean };
+
+/** What an AI answered, for the sync folder. */
+export interface Answer {
+  text: string;
+  provider: string;
+  model: string;
+  input: number;
+  output: number;
+}
 
 /** AIs left after an error, and until when they aren't picked again. */
 const parked = new Map<string, number>();
@@ -98,12 +122,11 @@ const PARK_MS = 3_600_000;
 const key = (e: AiEntry) => `${e.provider}/${e.model}`;
 
 /** Sends `text` in `chat` and streams the answer in. Takes the first AI of the chain
- *  with room left (limits.ts); on a limit or a key problem, moves on to the next. */
-export async function send(chat: PhoneChat, text: string): Promise<void> {
-  if (!listening) {
-    listening = true;
-    await on<{ id: string; text: string }>("chat-delta", (p) => pieces.get(p.id)?.(p.text));
-  }
+ *  with room left (limits.ts); on a limit or a key problem, moves on to the next.
+ *  `historyFor`: what goes to that AI (default: the chat's messages). Null when no
+ *  AI answered (a notice in the chat says why). */
+export async function send(chat: PhoneChat, text: string, historyFor?: (ai: AiEntry) => Promise<ApiMessage[]>): Promise<Answer | null> {
+  await listen();
   chat.messages.push({ role: "user", content: text });
   chat.title ||= text.slice(0, 60);
   chat.updated = Date.now();
@@ -116,7 +139,7 @@ export async function send(chat: PhoneChat, text: string): Promise<void> {
       chain.findIndex((e) => (parked.get(key(e)) ?? 0) <= Date.now());
     if (i === null || i < 0) {
       chat.messages.push({ role: "notice", content: t(chain.length ? "mobileAllOut" : "mobileNoAis") });
-      return;
+      return null;
     }
     const ai = chain[i];
     const label = aiLabel(ai);
@@ -127,16 +150,11 @@ export async function send(chat: PhoneChat, text: string): Promise<void> {
     pieces.set(id, (piece) => (reply.content += piece));
     phone.busy[chat.id] = id;
     try {
-      const done = await call<{ model: string; input: number; output: number; cancelled: boolean }>("chat_send", {
-        id,
-        provider: ai.provider,
-        model: ai.model,
-        messages: history,
-        url: urlFor(ai.provider),
-      });
+      const messages = historyFor ? await historyFor(ai) : history;
+      const done = await call<Done>("chat_send", { id, provider: ai.provider, model: ai.model, messages, url: urlFor(ai.provider) });
       phone.records.push({ id: `${chat.id}:${chat.messages.length}`, ts: Date.now(), provider: ai.provider, model: ai.model, input: done.input, output: done.output });
       chat.updated = Date.now();
-      return;
+      return { text: reply.content, provider: ai.provider, model: done.model || ai.model, input: done.input, output: done.output };
     } catch (e) {
       const msg = String(e);
       noteLimitError(ai.provider, ai.model, msg);
@@ -147,7 +165,7 @@ export async function send(chat: PhoneChat, text: string): Promise<void> {
         continue;
       }
       chat.messages.push({ role: "notice", content: `${label}: ${msg}` });
-      return;
+      return null;
     } finally {
       pieces.delete(id);
       delete phone.busy[chat.id];
@@ -198,9 +216,6 @@ export function startPulling() {
 
 // --- the computer's conversations (step 6d) ---------------------------------------
 
-/** The name the phone's own (local) vault state goes by; it writes nothing shared. */
-const PHONE_DEVICE = "phone";
-
 export interface ComputerHit {
   title: string;
   snippet: string;
@@ -208,39 +223,148 @@ export interface ComputerHit {
   remote?: { id: string; device: string; name: string };
 }
 
-const where = () => ({ dir: phone.computer.dir, device: PHONE_DEVICE });
+/** A computer conversation as the sync folder has it now. */
+export interface Opened {
+  steps: Step[];
+  /** Another device running a turn in it right now. */
+  busy: string | null;
+}
+
+/** The name the phone's turns and busy marks go by on the other devices. */
+const where = () => ({ dir: phone.computer.dir, device: t("mobileDeviceName") });
 export const browseComputer = () => call<Remote[]>("vault_browse", where());
-export const readComputer = (id: string) => call<Step[]>("vault_read", { ...where(), id });
+export const openComputer = (id: string) => call<Opened>("vault_open", { ...where(), id });
 export const searchComputer = (query: string) => call<ComputerHit[]>("vault_search", { ...where(), query });
 
-/** How much of a computer conversation goes along as context: the free AIs allow
- *  only a few thousand tokens a minute (Groq: 8000), so the newest ~12000 characters. */
-const CONTEXT_CHARS = 12_000;
+/** A computer conversation shown as a chat: its text, with the tools it used as notices. */
+export function chatOf(conv: Remote, steps: Step[]): PhoneChat {
+  const messages: PhoneMessage[] = [];
+  for (const s of steps) {
+    if (s.kind === "user" && s.text.trim()) messages.push({ role: "user", content: s.text });
+    else if (s.kind === "assistant") {
+      if (s.text.trim()) messages.push({ role: "assistant", content: s.text });
+      if (s.tools.length) messages.push({ role: "notice", content: `🔧 ${s.tools.join(", ")}` });
+    } else if (s.kind === "compaction") messages.push({ role: "notice", content: t("devicesCompacted") });
+  }
+  return { id: conv.id, title: conv.title || conv.name, updated: conv.ts, messages };
+}
 
-/** The messages of a computer conversation as chat history: user and assistant
- *  text only (tool calls and their output stay out), one message per turn, the
- *  newest within CONTEXT_CHARS, starting with a question. */
-export function historyOf(steps: Step[]): { messages: PhoneMessage[]; dropped: number } {
-  const turns: PhoneMessage[] = [];
+/** A computer conversation as chat history: user and assistant text only (tool
+ *  calls and their output stay out), one message per turn. */
+export function turnsOf(steps: Step[]): ApiMessage[] {
+  const turns: { role: "user" | "assistant"; content: string }[] = [];
   for (const s of steps) {
     if ((s.kind !== "user" && s.kind !== "assistant") || !s.text.trim()) continue;
     const last = turns[turns.length - 1];
     if (last?.role === s.kind) last.content += "\n\n" + s.text.trim();
     else turns.push({ role: s.kind, content: s.text.trim() });
   }
-  let i = turns.length;
-  for (let size = 0; i > 0 && size + turns[i - 1].content.length <= CONTEXT_CHARS; i--) size += turns[i - 1].content.length;
-  if (i === turns.length && i > 0) i--; // one long last turn still goes
-  while (i < turns.length && turns[i].role !== "user") i++;
-  return { messages: turns.slice(i), dropped: i };
+  return turns;
 }
 
-/** Starts a phone chat that goes on from a computer conversation. */
-export function continueOnPhone(conv: Remote, steps: Step[]): PhoneChat {
-  const { messages, dropped } = historyOf(steps);
-  const c = newChat();
-  c.title = conv.title;
-  c.messages.push({ role: "notice", content: t(dropped ? "mobileContinuedPart" : "mobileContinued", { device: conv.device, n: dropped }) });
-  for (const m of messages) c.messages.push(m.role === "assistant" ? { ...m, ai: `Lumo Code · ${conv.device}` } : m);
-  return c;
+const ON_PHONE =
+  "The user goes on with this conversation on their phone. Here you can't read or change files or run commands: answer from the conversation, and say what to do once they're back at the computer when that needs the files.";
+
+/** Asks `ai` once, without streaming to a chat; the text of its answer. */
+async function complete(ai: AiEntry, messages: ApiMessage[], what: string): Promise<string> {
+  await listen();
+  const id = randomId();
+  let text = "";
+  pieces.set(id, (piece) => (text += piece));
+  try {
+    const done = await call<Done>("chat_send", { id, provider: ai.provider, model: ai.model, messages, url: urlFor(ai.provider) });
+    phone.records.push({ id: `${what}:${id}`, ts: Date.now(), provider: ai.provider, model: ai.model, input: done.input, output: done.output });
+    return done.cancelled ? "" : text.trim();
+  } finally {
+    pieces.delete(id);
+  }
+}
+
+/** The last resort when a summary isn't enough or doesn't come: the oldest
+ *  messages left out, and a last message too long on its own cut from the front. */
+export function cutTo(messages: ApiMessage[], room: number): ApiMessage[] {
+  const out = [...messages];
+  while (out.length > 1 && totalTokens(out) > room) out.shift();
+  const last = out[out.length - 1];
+  if (last && totalTokens(out) > room && typeof last.content === "string") {
+    const chars = Math.max(1_000, room * 4 - 200);
+    out[out.length - 1] = { ...last, content: `[…]\n${last.content.slice(-chars)}` } as ApiMessage;
+  }
+  return out;
+}
+
+/** What goes to `ai` for a turn in a computer conversation: the whole conversation
+ *  when it fits that AI's request size (context.ts), else a summary of the earlier
+ *  part (made once, by the same AI, and kept) and the rest, as the own engine does. */
+export async function historyFor(cid: string, turns: ApiMessage[], ai: AiEntry, ask = complete): Promise<ApiMessage[]> {
+  const model = ai.model.trim();
+  const size = budget(ai.provider, model, limitState(ai.provider, model, allRecords())?.limit.tpm ?? null);
+  for (let round = 0; ; round++) {
+    const kept = phone.summaries[cid];
+    const summary = kept && kept.upto < turns.length ? kept : undefined;
+    const head: ApiMessage[] = [{ role: "system", content: ON_PHONE }];
+    if (summary) head.push({ role: "system", content: `Summary of the earlier part of this conversation:\n${summary.text}` });
+    const history = turns.slice(summary?.upto ?? 0);
+    const room = size - totalTokens(head);
+    const r = fit(history, room);
+    if (r.fits || round > 0 || turnStart(history) === 0) return [...head, ...(r.fits ? r.messages : cutTo(squeeze(r.messages, room), room))];
+    const upto = (summary?.upto ?? 0) + turnStart(history);
+    const text = await ask(ai, summaryRequest(turns.slice(summary?.upto ?? 0, upto), summary?.text ?? null, size), `${cid}:summary:${upto}`).catch(() => "");
+    if (!text) return [...head, ...cutTo(squeeze(r.messages, room), room)];
+    phone.summaries[cid] = { upto, text };
+  }
+}
+
+/** While the phone's turn runs, the other devices see it as busy (and wait). */
+const HEARTBEAT_MS = 20_000;
+
+/** Goes on in a computer conversation: the answer streams into `chat` (see
+ *  `chatOf`), then question and answer go into the sync folder as the next turn
+ *  of the same conversation. False when nothing was saved; a notice says why. */
+export async function sendToComputer(conv: Remote, chat: PhoneChat, text: string): Promise<boolean> {
+  const notice = (content: string) => chat.messages.push({ role: "notice", content });
+  let opened: Opened;
+  try {
+    opened = await openComputer(conv.id);
+  } catch (e) {
+    notice(String(e));
+    return false;
+  }
+  chat.messages = chatOf(conv, opened.steps).messages;
+  if (opened.busy) {
+    notice(t("syncBusyElsewhere", { device: opened.busy }));
+    return false;
+  }
+  const mark = (on: boolean) => call("vault_busy", { ...where(), sessionId: conv.sessionId, on }).catch(() => {});
+  await mark(true);
+  const beat = setInterval(() => void mark(true), HEARTBEAT_MS);
+  const at = chat.messages.length;
+  try {
+    const turns: ApiMessage[] = [...turnsOf(opened.steps), { role: "user", content: text }];
+    const answer = await send(chat, text, (ai) => historyFor(conv.id, turns, ai));
+    if (!answer?.text.trim()) {
+      // Nothing to save: the question goes back to the box, the notices stay.
+      chat.messages = [...chat.messages.slice(0, at), ...chat.messages.slice(at).filter((m) => m.role === "notice")];
+      return false;
+    }
+    const { provider, model, input, output } = answer;
+    const after = await call<Opened>("vault_append", {
+      ...where(),
+      id: conv.id,
+      said: [
+        { kind: "user", text },
+        { kind: "assistant", text: answer.text, provider, model, input, output },
+      ],
+    });
+    chat.messages = chatOf(conv, after.steps).messages;
+    return true;
+  } catch (e) {
+    const msg = String(e).replace(/^Error: /, "");
+    const busy = msg.match(/^sync-busy:(.*)$/);
+    notice(t("mobileNotSaved", { error: busy ? t("syncBusyElsewhere", { device: busy[1] }) : msg }));
+    return false;
+  } finally {
+    clearInterval(beat);
+    await mark(false);
+  }
 }

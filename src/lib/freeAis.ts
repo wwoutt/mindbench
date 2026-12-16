@@ -155,3 +155,45 @@ export function freeLimits(provider: string, model: string): FreeLimits | null {
     ai.models.find((x) => x.id.startsWith("*") && model.endsWith(x.id.slice(1)));
   return m?.limits ?? null;
 }
+
+/** What using an AI costs: "free" within a free plan's limits, "own" on your own
+ *  computer or server (no limit but the machine), "paid" per use, "unknown" when it
+ *  depends on Lumo Code's own setting. */
+export type Cost = "free" | "own" | "paid" | "unknown";
+
+const OWN = ["magnitude", "ollama", "lmstudio", "mock"];
+
+/** What this AI costs. OpenRouter: only models ending in ":free" are free (others,
+ *  coder variants included, cost credits). Groq and Gemini: free on their free plan
+ *  (a key on a paid plan is billed, which Mindbench can't see). Lumo: Proton's plan,
+ *  no cost per use. */
+export function costOf(provider: string, model: string): Cost {
+  if (!provider) return "unknown";
+  if (OWN.includes(provider)) return "own";
+  if (provider === "openrouter") return model.trim().endsWith(":free") ? "free" : "paid";
+  if (provider === "lumo" || provider === "groq" || provider === "gemini") return "free";
+  return "paid";
+}
+
+/** The free version of a paid model, when the provider has one in `models`
+ *  (OpenRouter: the same id with ":free"). */
+export function freeTwin(provider: string, model: string, models: string[]): string | null {
+  if (provider !== "openrouter" || costOf(provider, model) !== "paid") return null;
+  const twin = `${model.trim()}:free`;
+  return models.includes(twin) ? twin : null;
+}
+
+/** Free models of a provider whose limits count per model, each one more daily
+ *  allowance with the same key (one account: that's within their terms). Groq: the
+ *  ones in the table; Gemini: its Flash models from the list Google gives (Pro and
+ *  media models mostly have no free tier). Others: none (OpenRouter's free limit is
+ *  shared by all its free models). */
+export function freeModelsOf(provider: string, listed: string[]): string[] {
+  const ai = freeAi(provider);
+  if (!ai?.perModel) return [];
+  if (provider === "gemini")
+    return [...new Set(listed.map((m) => m.trim()).filter((m) => /^(models\/)?gemini-([\d.]+-flash(-lite)?|flash(-lite)?-latest)$/.test(m)))];
+  // The table's, as far as the provider still lists them.
+  const ids = ai.models.map((m) => m.id).filter((id) => !id.includes("*"));
+  return listed.length ? ids.filter((id) => listed.includes(id)) : ids;
+}

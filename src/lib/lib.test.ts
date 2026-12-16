@@ -50,6 +50,13 @@ describe("RpcPeer", () => {
 });
 
 describe("transcript", () => {
+  it("keeps two messages of the user's in a row apart", () => {
+    const s = emptyTranscript();
+    applyUpdate(s, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "dit is een test" } });
+    applyUpdate(s, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "Ga verder." } });
+    expect(s.items.map((i) => (i.type === "user" ? i.text : i.type))).toEqual(["dit is een test", "Ga verder."]);
+  });
+
   it("joins message chunks of the same kind", () => {
     const s = emptyTranscript();
     applyUpdate(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hal" } });

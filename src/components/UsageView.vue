@@ -7,6 +7,7 @@ import { saveSettings, settings } from "../lib/settings";
 import { fmtTokens, limitRows, refreshUsage, usage, usesLumo, type Totals } from "../lib/usage";
 import LimitBars from "./LimitBars.vue";
 import PlanBadge from "./PlanBadge.vue";
+import FreeToday from "./FreeToday.vue";
 
 const UPGRADE_URL = "https://account.proton.me/lumo/dashboard";
 const busy = ref(false);
@@ -71,6 +72,7 @@ const emit = defineEmits<{ localModel: [] }>();
       <div class="pop-head">
         <h2>{{ t("limitsHeader") }} · {{ usage.provider || "lumo" }}</h2>
       </div>
+      <FreeToday />
       <LimitBars :rows="rows" />
       <details class="budgets">
         <summary>{{ t("budgetsTitle") }}</summary>

@@ -6,6 +6,7 @@ import { settings } from "../lib/settings";
 import { limitRows, mainAiName, refreshUsage, usage, usesLumo } from "../lib/usage";
 import LimitBars from "./LimitBars.vue";
 import PlanBadge from "./PlanBadge.vue";
+import FreeToday from "./FreeToday.vue";
 
 defineProps<{ active: boolean }>();
 const emit = defineEmits<{ open: [] }>();
@@ -21,5 +22,6 @@ const rows = computed(() => limitRows(t, settings));
     </div>
     <PlanBadge v-if="usesLumo() && usage.plan !== 'not-lumo'" />
     <LimitBars :rows="rows" compact />
+    <FreeToday compact />
   </div>
 </template>
