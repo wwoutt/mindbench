@@ -21,7 +21,7 @@ import PlanBadge from "./components/PlanBadge.vue";
 import type { SkillInfo } from "./components/Composer.vue";
 import SearchView from "./components/SearchView.vue";
 import DevicesView from "./components/DevicesView.vue";
-import { startSync } from "./lib/sync";
+import { deleteEverywhere, startSync, sync } from "./lib/sync";
 import { keepServerAddresses } from "./lib/ai";
 import { keepGuard } from "./lib/guard";
 import CommandPalette, { type Command } from "./components/CommandPalette.vue";
@@ -90,6 +90,38 @@ async function newSession(cwd: string) {
     view.value = "chat";
   }
 }
+
+async function renameSession(cwd: string, id: string, name: string) {
+  failure.value = "";
+  try {
+    await agents.get(cwd)?.renameSession(id, name);
+  } catch (e) {
+    failure.value = errorMessage(e);
+  }
+}
+
+/** Deletes a conversation, after asking: with sync on, on every device. */
+async function removeSession(cwd: string, id: string, title: string) {
+  const everywhere = !!settings.syncDir.trim() && sync.sharing;
+  if (!confirm(t(everywhere ? "sessionDeleteAskSync" : "sessionDeleteAsk", { title }))) return;
+  failure.value = "";
+  try {
+    await deleteEverywhere(id);
+    await agents.get(cwd)?.deleteSession(id);
+  } catch (e) {
+    failure.value = errorMessage(e);
+  }
+}
+
+// The open conversation was deleted (here or on another device): close it.
+watch(
+  () => session.value?.gone,
+  (gone) => {
+    if (!gone) return;
+    session.value = null;
+    view.value = "welcome";
+  },
+);
 
 async function openSession(cwd: string, id: string) {
   if (cwd !== chatCwd.value) activeProject.value = cwd;
@@ -264,6 +296,8 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
       @lumo-chat="openLumoChat"
       @new-session="newSession"
       @open="openSession"
+      @rename="renameSession"
+      @remove="removeSession"
       @add-project="addProject"
       @remove-project="removeProject"
       @select-project="selectProject"

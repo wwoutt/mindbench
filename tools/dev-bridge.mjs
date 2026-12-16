@@ -559,6 +559,7 @@ const commands = {
   engine_sessions: ({ cwd }) => vaultCall({ cmd: "engine_sessions", cwd, pass: "-" }),
   engine_session_read: ({ cwd, id }) => vaultCall({ cmd: "engine_session_read", cwd, id, pass: "-" }),
   engine_session_append: ({ cwd, id, lines }) => vaultCall({ cmd: "engine_session_append", cwd, id, lines, pass: "-" }),
+  session_delete: ({ cwd, id }) => vaultCall({ cmd: "engine_session_delete", cwd, id, pass: "-" }),
   share_sync: async ({ dir, device, settings, since, force }) => {
     // This person's space (people.rs), from the real Rust code.
     const root = await vaultCall({ cmd: "space", dir });
@@ -593,6 +594,7 @@ const commands = {
   // Conversations: the real Rust code (src-tauri/src/vault.rs) through its dev CLI.
   vault_tick: ({ dir, device, args }) => vaultCall({ cmd: "tick", dir, device, args }),
   vault_busy: ({ dir, device, sessionId, on }) => vaultCall({ cmd: "busy", dir, device, sessionId, on }),
+  vault_delete: ({ dir, device, sessionId }) => vaultCall({ cmd: "delete", dir, device, sessionId }),
   vault_browse: ({ dir, device }) => vaultCall({ cmd: "browse", dir, device }),
   vault_read: ({ dir, device, id }) => vaultCall({ cmd: "read", dir, device, id }),
   vault_open: ({ dir, device, id }) => vaultCall({ cmd: "open", dir, device, id }),

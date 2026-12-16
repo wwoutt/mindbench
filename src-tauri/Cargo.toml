@@ -29,6 +29,10 @@ sha2 = "0.10"
 # The own engine (engine.rs): searching and walking project folders.
 regex = "1"
 walkdir = "2"
+# The phone app's updates (apk_update.rs): checking an APK's signature with the
+# update key, as Tauri's updater does on the desktop (same crates, already in use).
+minisign-verify = "0.3"
+base64 = "0.23"
 
 # The phone: https roots of its own (Mozilla's list), see ai.rs `http_client`.
 [target.'cfg(target_os = "android")'.dependencies]

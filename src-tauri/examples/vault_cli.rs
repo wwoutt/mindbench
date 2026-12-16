@@ -26,12 +26,13 @@ fn run(req: &Value) -> Result<Value, String> {
         // The own engine's tools (engine.rs).
         "engine_tool" => return engine::run_as(std::path::Path::new(&s("cwd")), &s("name"), &req["args"], !req["preview"].as_bool().unwrap_or(false), &engine::Ctx { id: "", guard: req["guard"].as_bool().unwrap_or(true), on_out: &|_| {} }).map(|o| json!(o)),
         // The own engine's conversations (sessions.rs), in $LUMO_HOME/sessions.
-        "engine_sessions" | "engine_session_read" | "engine_session_append" => {
+        "engine_sessions" | "engine_session_read" | "engine_session_append" | "engine_session_delete" => {
             let dir = std::path::PathBuf::from(std::env::var("LUMO_HOME").map_err(|_| "LUMO_HOME not set")?).join("sessions");
             let (cwd, id) = (s("cwd"), s("id"));
             return match req["cmd"].as_str().unwrap_or("") {
                 "engine_sessions" => Ok(json!(sessions::list(&dir, &cwd))),
                 "engine_session_read" => sessions::read(&dir, &cwd, &id).map(|r| json!(r)),
+                "engine_session_delete" => sessions::delete(&dir, &cwd, &id).map(|_| Value::Null),
                 _ => sessions::append(&dir, &cwd, &id, req["lines"].as_array().map(Vec::as_slice).unwrap_or(&[])).map(|n| json!(n)),
             };
         }
@@ -58,6 +59,7 @@ fn run(req: &Value) -> Result<Value, String> {
             let args: TickArgs = serde_json::from_value(req.get("args").cloned().unwrap_or(json!({}))).map_err(|e| e.to_string())?;
             serde_json::to_value(v.tick(&pass, &args)?)
         }
+        "delete" => serde_json::to_value(v.delete(&pass, &s("sessionId"))?),
         "busy" => serde_json::to_value(v.busy(&pass, &s("sessionId"), req.get("on").and_then(Value::as_bool).unwrap_or(false))?),
         "browse" => serde_json::to_value(v.browse(&pass)?),
         "read" => serde_json::to_value(v.read(&pass, &s("id"))?),

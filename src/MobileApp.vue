@@ -17,6 +17,7 @@ import {
 import type { Remote } from "./lib/sync";
 import Markdown from "./components/Markdown.vue";
 import AiCost from "./components/AiCost.vue";
+import { apkUpdate, checkApkUpdate, installApkUpdate, startApkUpdateChecks } from "./mobile/update";
 
 type Screen = { name: "chats" } | { name: "chat"; id: string } | { name: "ais" } | { name: "computer" } | { name: "conv"; conv: Remote };
 const screen = ref<Screen>(phone.chain.length ? { name: "chats" } : { name: "ais" });
@@ -51,6 +52,18 @@ function back() {
   // A chat with nothing in it isn't kept.
   if (chat.value && !chat.value.messages.length) deleteChat(chat.value.id);
   screen.value = { name: "chats" };
+}
+
+/** Renaming the open chat: tap its title. */
+const naming = ref<string | null>(null);
+/** The name field takes the keyboard as soon as it shows. */
+const focusField = (el: unknown) => {
+  if (el instanceof HTMLInputElement && document.activeElement !== el) el.focus();
+};
+function saveName(c: PhoneChat) {
+  if (naming.value === null) return;
+  c.title = naming.value.replace(/\s+/g, " ").trim() || c.messages.find((m) => m.role === "user")?.content.slice(0, 80) || "";
+  naming.value = null;
 }
 
 function removeChat(c: PhoneChat) {
@@ -184,6 +197,7 @@ async function pull() {
 onMounted(() => {
   void checkAccess();
   startPulling();
+  startApkUpdateChecks();
   // Back from Android's settings page: look again.
   document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && void checkAccess());
 });
@@ -300,12 +314,32 @@ const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", m
       <div class="m-scroll">
         <button class="btn primary m-wide" :disabled="!phone.chain.length" @click="openNew">{{ t("mobileNewChat") }}</button>
         <button v-if="phone.computer.from" class="btn m-wide" @click="openComputer">{{ t("mobileComputer") }}</button>
+        <div v-if="apkUpdate.available" class="m-item m-update" role="status">
+          <div class="m-item-title">{{ t("updateAvailable", { v: apkUpdate.available.version }) }}</div>
+          <div v-if="apkUpdate.installing" class="limit-track" role="progressbar" :aria-valuenow="Math.round((apkUpdate.progress ?? 0) * 100)">
+            <div class="limit-fill" :style="{ width: Math.max((apkUpdate.progress ?? 0) * 100, 3) + '%' }" />
+          </div>
+          <template v-else>
+            <p v-if="apkUpdate.needsPermission" class="small warning">{{ t("apkNeedsPermission") }}</p>
+            <button class="btn primary" @click="installApkUpdate">{{ t("apkInstall") }}</button>
+          </template>
+          <p class="muted small">{{ t("apkOnlyOwn") }}</p>
+        </div>
+        <p v-if="apkUpdate.error" class="bad small">{{ apkUpdate.error }}</p>
         <p v-if="!phone.chain.length" class="hint">{{ t("mobileNoAis") }}</p>
         <p v-else-if="!phone.chats.length" class="hint">{{ t("mobileNoChats") }}</p>
         <div v-for="c in phone.chats" :key="c.id" class="m-item" role="button" tabindex="0" @click="screen = { name: 'chat', id: c.id }">
-          <div class="m-item-title">{{ c.title || t("mobileNewChat") }}</div>
+          <div class="m-row">
+            <div class="m-item-title grow">{{ c.title || t("mobileNewChat") }}</div>
+            <button class="icon-btn" :aria-label="t('delete')" @click.stop="removeChat(c)">🗑</button>
+          </div>
           <div class="muted small">{{ time(c.updated) }}</div>
         </div>
+        <p class="muted small m-version">
+          Mindbench {{ apkUpdate.current }}
+          <button class="link-btn small" :disabled="apkUpdate.checking" @click="checkApkUpdate(true)">{{ apkUpdate.checking ? t("apkChecking") : t("apkCheck") }}</button>
+          <span v-if="apkUpdate.current && !apkUpdate.available && !apkUpdate.checking && !apkUpdate.error">· {{ t("apkUpToDate") }}</span>
+        </p>
       </div>
     </section>
 
@@ -313,8 +347,19 @@ const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", m
     <section v-else-if="screen.name === 'chat' && chat" class="m-screen">
       <header class="m-bar">
         <button class="icon-btn" :aria-label="t('mobileBack')" @click="back">‹</button>
-        <div class="m-bar-title">{{ chat.title || t("mobileNewChat") }}</div>
-        <button v-if="chat.messages.length" class="icon-btn" :aria-label="t('remove')" @click="removeChat(chat)">🗑</button>
+        <input
+          v-if="naming !== null"
+          :ref="focusField"
+          v-model="naming"
+          class="m-bar-title m-name"
+          :placeholder="t('renamePlaceholder')"
+          :aria-label="t('rename')"
+          @keydown.enter.prevent="saveName(chat)"
+          @blur="saveName(chat)"
+        />
+        <div v-else class="m-bar-title" role="button" tabindex="0" :title="t('rename')" @click="chat.messages.length && (naming = chat.title)">{{ chat.title || t("mobileNewChat") }}</div>
+        <button v-if="chat.messages.length && naming === null" class="icon-btn" :aria-label="t('rename')" @click="naming = chat.title">✎</button>
+        <button v-if="chat.messages.length" class="icon-btn" :aria-label="t('delete')" @click="removeChat(chat)">🗑</button>
       </header>
       <div ref="list" class="m-scroll m-msgs">
         <p v-if="!chat.messages.length" class="hint">{{ t("mobileChatHint", { ai: phone.chain[0] ? aiLabel(phone.chain[0]) : "" }) }}</p>
@@ -482,9 +527,12 @@ const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", m
 .m-bar { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
 .m-bar h1 { font-size: 20px; margin: 0; flex: 1; }
 .m-bar-title { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-name { min-width: 0; padding: 4px 8px; font: inherit; font-weight: 600; }
 .m-logo { width: 28px; height: 28px; }
 .m-scroll { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
 .m-wide { width: 100%; padding: 12px; font-size: 16px; }
+.m-version { text-align: center; margin-top: 12px; }
+.m-update { border-color: var(--accent); }
 .m-item { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; display: flex; flex-direction: column; gap: 8px; }
 .m-item-title { font-weight: 600; }
 .m-row { display: flex; gap: 8px; align-items: center; }

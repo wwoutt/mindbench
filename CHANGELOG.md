@@ -3,6 +3,23 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
+## Unreleased
+
+- New: the phone app updates itself from GitHub releases, no cable or app store
+  needed. A card on the chats screen offers the new version; Android asks you to
+  confirm. Only Mindbench's own builds are installed: the download must be signed
+  with Mindbench's update key and the same Android key as the installed app, so a
+  fork's build is refused. The phone app now comes with every release.
+  **Once:** a phone app installed before this version can't update itself (it has a
+  development signature). Uninstall it and install the APK from the release; the
+  computer's conversations stay in the sync folder.
+- New: rename and delete conversations. In the list, hover a conversation for ✎
+  (rename, or double-click it) and 🗑 (delete). A name uses Lumo Code's own `/rename`,
+  so it goes with the conversation to your other devices; an empty name goes back to
+  the first question. Deleting asks first and, with sync on, deletes the conversation
+  on every device; it doesn't come back from a device that was off. On the phone, tap
+  a chat's title (or ✎) to rename it, and delete chats from the list.
+
 ## 0.7.0
 
 - New: more out of free use. Free AIs and your own server now go before paid ones

@@ -60,6 +60,10 @@ export interface SessionView {
   planning?: boolean;
   /** A plan is ready to be carried out: the mode to go back to for that. */
   planReady?: string;
+  /** Being renamed: Lumo Code's "Renamed the session to …" isn't shown. */
+  renaming?: boolean;
+  /** Deleted on some device (sync): it's closed. */
+  gone?: boolean;
 }
 
 type Status = "idle" | "starting" | "ready" | "error" | "stopped";
@@ -384,6 +388,7 @@ export class AgentConnection {
     if (method !== "session/update") return;
     const n = params as SessionNotification;
     const s = this.session(n.sessionId);
+    if (s.renaming && n.update.sessionUpdate === "agent_message_chunk") return;
     applyUpdate(s.state, n.update);
     if (n.update.sessionUpdate === "agent_message_chunk" && n.update.content.type === "text" && s.busy) {
       const retry = retryNotice(n.update.content.text);
@@ -467,6 +472,59 @@ export class AgentConnection {
     }
     this.sessionList = sessions;
     return sessions;
+  }
+
+  /** Gives a conversation a name ("" goes back to its first question). Lumo Code's
+   *  own `/rename` writes it into the session (no AI is asked), so it goes to the
+   *  other devices with the conversation; the own engine's conversations get the
+   *  same `name` line. Lumo Code's conversations need Lumo Code for it: without it
+   *  their hash chain can't be kept. */
+  async renameSession(id: string, name: string): Promise<void> {
+    const clean = name.replace(/\s+/g, " ").trim().slice(0, 120);
+    if (this.sessions.get(id)?.busy) throw new Error(t("sessionBusyNow"));
+    const own = this.ownIds.has(id) || (engine.direct && (await this.isOwn(id)));
+    if (own) {
+      await call("engine_session_append", { cwd: this.cwd, id, lines: [{ kind: "name", body: { name: clean } }] });
+      const s = this.sessions.get(id);
+      if (s) s.loaded = false; // the own engine reads the file again
+    } else if (engine.direct) {
+      throw new Error(t("renameNeedsLumo"));
+    } else {
+      const s = this.session(id);
+      if (!s.loaded) await this.loadSession(id);
+      s.renaming = true;
+      try {
+        await this.peer!.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: `/rename ${clean || "-"}` }] });
+      } finally {
+        s.renaming = false;
+      }
+    }
+    await this.listSessions().catch(() => {});
+  }
+
+  private async isOwn(id: string): Promise<boolean> {
+    const files = await call<{ sessionId: string; own: boolean }[]>("engine_sessions", { cwd: this.cwd }).catch(() => []);
+    return files.some((f) => f.sessionId === id && f.own);
+  }
+
+  /** Takes a conversation off this device: Lumo Code lets go of it, its file goes.
+   *  (With sync on, `deleteEverywhere` in sync.ts first marks it deleted for the
+   *  other devices.) */
+  async deleteSession(id: string): Promise<void> {
+    const s = this.sessions.get(id);
+    if (s?.busy) throw new Error(t("sessionBusyNow"));
+    if (s?.loaded && !this.ownIds.has(id) && !engine.direct) await this.peer?.request("session/close", { sessionId: id }).catch(() => {});
+    await call("session_delete", { cwd: this.cwd, id });
+    this.forget(id);
+  }
+
+  /** Drops a conversation from the lists here (deleted here or on another device). */
+  forget(id: string): void {
+    const s = this.sessions.get(id);
+    if (s) s.gone = true;
+    this.sessions.delete(id);
+    this.ownIds.delete(id);
+    this.sessionList = this.sessionList.filter((x) => x.sessionId !== id);
   }
 
   async newSession(): Promise<SessionView> {

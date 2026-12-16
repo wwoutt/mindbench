@@ -10,6 +10,12 @@
 #
 # Needs two repository secrets: TAURI_SIGNING_PRIVATE_KEY (contents of the private
 # key file) and TAURI_SIGNING_PRIVATE_KEY_PASSWORD (empty if it has none).
+#
+# The phone app (job "android") also needs MINDBENCH_ANDROID_KEYSTORE (the Android
+# keystore, base64) and MINDBENCH_ANDROID_KEYSTORE_PASSWORD. Its APK is signed with
+# that keystore and, like the desktop updates, with the update key above: the phone
+# only installs an update that carries both (src-tauri/src/apk_update.rs). Without
+# those secrets the job is skipped and the release has no phone app.
 
 name: Release
 
@@ -104,3 +110,59 @@ jobs:
           Compress-Archive -Path "portable/Mindbench" -DestinationPath $name
           gh api -X POST "https://uploads.github.com/repos/${{ github.repository }}/releases/${{ steps.tauri.outputs.releaseId }}/assets?name=$name" `
             -H "Content-Type: application/zip" --input $name
+
+  # The phone app, after the desktop builds have made the draft release.
+  android:
+    needs: build
+    runs-on: ubuntu-22.04
+    env:
+      HAS_KEYSTORE: ${{ secrets.MINDBENCH_ANDROID_KEYSTORE != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.HAS_KEYSTORE == 'true'
+
+      - uses: actions/setup-java@v4
+        if: env.HAS_KEYSTORE == 'true'
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        if: env.HAS_KEYSTORE == 'true'
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: env.HAS_KEYSTORE == 'true'
+        with:
+          targets: aarch64-linux-android
+
+      - uses: swatinem/rust-cache@v2
+        if: env.HAS_KEYSTORE == 'true'
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+        if: env.HAS_KEYSTORE == 'true'
+
+      - name: Build, sign and add to the release
+        if: env.HAS_KEYSTORE == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          KEYSTORE_B64: ${{ secrets.MINDBENCH_ANDROID_KEYSTORE }}
+          MINDBENCH_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MINDBENCH_ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          export MINDBENCH_ANDROID_KEYSTORE="$RUNNER_TEMP/mindbench.jks"
+          echo "$KEYSTORE_B64" | base64 -d > "$MINDBENCH_ANDROID_KEYSTORE"
+          npx tauri android build --target aarch64 --apk
+          version=$(node -p "require('./package.json').version")
+          name="Mindbench_${version}_android-arm64.apk"
+          cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "$name"
+          rm -f "$MINDBENCH_ANDROID_KEYSTORE"
+          npx tauri signer sign "$name"
+          gh release upload "$GITHUB_REF_NAME" "$name" "$name.sig" --clobber

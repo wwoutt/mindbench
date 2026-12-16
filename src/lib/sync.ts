@@ -53,6 +53,8 @@ interface Tick {
   unmapped: Remote[];
   forks: Fork[];
   forked: number;
+  /** Session files taken away: deleted on some device. */
+  deleted: { sessionId: string; cwd: string }[];
 }
 
 export const sync = reactive({
@@ -208,6 +210,8 @@ function apply(r: Tick): void {
     for (const s of loadedHere(c.sessionId)) if (!s.busy) s.loaded = false;
     sync.changedAt[c.sessionId] = Date.now();
   }
+  // Deleted on another device: gone from the lists here, and closed if open.
+  for (const d of r.deleted ?? []) for (const a of agents.values()) a.forget(d.sessionId);
   // New conversations from elsewhere show up in their project's list.
   for (const cwd of touched) void agents.get(cwd)?.listSessions().catch(() => {});
   sync.remoteBusy = Object.fromEntries(r.busy.map((b) => [b.sessionId, b.device]));
@@ -235,6 +239,13 @@ export function syncNow(): Promise<void> {
     }
   })();
   return running;
+}
+
+/** Deletes a conversation on the other devices too (with sync on): a mark in the
+ *  sync folder; each device takes its file away in its next round (vault.rs). */
+export async function deleteEverywhere(id: string): Promise<void> {
+  if (!settings.syncDir.trim() || !sync.sharing) return;
+  await call("vault_delete", { dir: settings.syncDir, device: await deviceName(), sessionId: id });
 }
 
 function markBusy(id: string, on: boolean): void {

@@ -25,6 +25,11 @@
 // its segments and adds its turns as a new segment after the newest one (see
 // `Vault::append`), in the conversation's own format, so every device simply
 // takes them in.
+//
+// Deleting a conversation leaves a sealed `deleted.d` mark in its folder and takes
+// its segments away. Every device that sees the mark removes its own session file
+// (keeping it as a fork first if it had turns not written out yet) and never writes
+// that conversation out again, so it doesn't come back from a device that was off.
 
 use crate::share::{derive, hex, now_ms, unhex, M_KIB, P, T};
 use crate::search::{empty_hit, scan_lines, Hit};
@@ -52,6 +57,8 @@ pub(crate) const CONVS: &str = "mindbench-conversations";
 const USAGE: &str = "mindbench-usage";
 const STATE_FILE: &str = "vault-state.json";
 const FORKS: &str = "forks";
+/// The mark of a deleted conversation (see `Vault::delete`).
+const DELETED: &str = "deleted.d";
 const MAGIC: &[u8; 4] = b"MBV1";
 /// How long a "busy on this device" mark holds without being renewed.
 const BUSY_MS: u64 = 60_000;
@@ -344,8 +351,17 @@ struct Local {
 struct Conv {
     #[serde(default)]
     meta: Option<Meta>,
+    /// Its first question.
     #[serde(default)]
     title: String,
+    /// The name it was given last (`name_in`), "" for none, and that segment's time.
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    name_ts: u64,
+    /// Deleted on some device: gone everywhere (see `Vault::delete`).
+    #[serde(default)]
+    deleted: bool,
     #[serde(default)]
     segs: BTreeMap<String, Seg>,
     /// Segments that don't open (another vault key): not tried again.
@@ -512,6 +528,54 @@ fn title_of(data: &[u8]) -> String {
     String::new()
 }
 
+/// The last name these lines give the conversation: Lumo Code's `/rename` writes a
+/// `name` line, the own engine a `mindbench` line with a title. "" (or Lumo Code's
+/// "-") goes back to the first question. None when they give none.
+fn name_in(data: &[u8]) -> Option<String> {
+    let mut name = None;
+    for line in data.split(|b| *b == b'\n') {
+        if !line.windows(8).any(|w| w == b"\"kind\":\"" ) {
+            continue;
+        }
+        let Ok(v) = serde_json::from_slice::<Value>(line) else { continue };
+        let given = match v.get("kind").and_then(Value::as_str) {
+            Some("name") => v.pointer("/body/name"),
+            Some("mindbench") => v.pointer("/body/title"),
+            _ => continue,
+        };
+        let Some(given) = given else { continue };
+        let t = given.as_str().unwrap_or("").trim();
+        name = Some(if t == "-" { String::new() } else { t.to_string() });
+    }
+    name
+}
+
+impl Conv {
+    /// What the lists show: the name given, else the first question.
+    fn shown(&self) -> String {
+        if self.name.is_empty() { self.title.clone() } else { self.name.clone() }
+    }
+
+    /// Takes in the name a segment of time `ts` gives, if it's the newest.
+    fn note_name(&mut self, data: &[u8], ts: u64) {
+        if let Some(n) = name_in(data) {
+            if ts >= self.name_ts {
+                self.name = n;
+                self.name_ts = ts;
+            }
+        }
+    }
+}
+
+fn deleted_aad(cid: &str) -> String {
+    format!("mindbench-deleted:1:{cid}")
+}
+
+/// Whether a conversation's folder has a deletion mark made with this vault key.
+fn marked_deleted(key: &Key, dir: &Path, cid: &str) -> bool {
+    std::fs::read(dir.join(DELETED)).ok().is_some_and(|d| open_blob(key, &deleted_aad(cid), &d).is_some())
+}
+
 // ---------------------------------------------------------------- one round
 
 /// One device's view of the sync folder.
@@ -590,6 +654,8 @@ pub struct Tick {
     pub forks: Vec<Fork>,
     /// Conversations that split this round.
     pub forked: usize,
+    /// Session files taken away: their conversation was deleted on some device.
+    pub deleted: Vec<Changed>,
 }
 
 /// A conversation as the phone opens it: its newest branch.
@@ -774,9 +840,19 @@ impl Round<'_> {
             if Some(cwd.as_str()) == self.args.skip.as_deref() || !seen_sids.insert(sid.clone()) {
                 continue;
             }
+            let cid = conv_id(self.key, &sid);
+            // Deleted (maybe on another device just now): write nothing more of it;
+            // `resolve` takes the file away, keeping turns not written out as a fork.
+            if st.convs.get(&cid).is_some_and(|c| c.deleted) {
+                continue;
+            }
+            if marked_deleted(self.key, &self.convs_dir.join(&cid), &cid) {
+                st.convs.entry(cid).or_default().deleted = true;
+                st.dirty = true;
+                continue;
+            }
             out.total += 1;
             let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            let cid = conv_id(self.key, &sid);
             let locked = self.args.locked.contains(&sid);
             let conv = st.convs.entry(cid.clone()).or_default();
             match &conv.local {
@@ -854,6 +930,7 @@ impl Round<'_> {
         if l.synced == 0 && conv.title.is_empty() {
             conv.title = title_of(&data);
         }
+        conv.note_name(&data, ts);
         conv.segs.insert(id.clone(), Seg { parent, start: l.synced, len: data.len() as u64, ts, dev: self.v.me.clone(), trivial: small });
         conv.local = Some(Local { synced: l.synced + data.len() as u64, head: id, ..l });
         conv.pushed_at = now_ms();
@@ -871,6 +948,13 @@ impl Round<'_> {
             }
             let mtime = entry.metadata().and_then(|m| m.modified()).ok();
             let conv = st.convs.entry(cid.clone()).or_default();
+            if !conv.deleted && marked_deleted(self.key, &entry.path(), &cid) {
+                conv.deleted = true;
+                st.dirty = true;
+            }
+            if conv.deleted {
+                continue;
+            }
             if conv.seen.is_none() || conv.seen != mtime {
                 conv.busy.clear();
                 for f in std::fs::read_dir(entry.path()).into_iter().flatten().flatten() {
@@ -887,6 +971,7 @@ impl Round<'_> {
                                 if h.start == 0 && conv.title.is_empty() {
                                     conv.title = title_of(&data);
                                 }
+                                conv.note_name(&data, h.ts);
                                 conv.segs.insert(id.into(), Seg { parent: h.parent, start: h.start, len: data.len() as u64, ts: h.ts, dev: h.dev, trivial: h.trivial });
                             }
                             None => {
@@ -930,6 +1015,9 @@ impl Round<'_> {
 
     /// Brings this device's session file up to the conversation's newest branch.
     fn resolve(&self, st: &mut State, cid: &str, out: &mut Tick) -> Result<(), String> {
+        if st.convs[cid].deleted {
+            return self.forget(st, cid, out);
+        }
         let conv = &st.convs[cid];
         let (Some(meta), Some(leaf)) = (conv.meta.clone(), main_leaf(conv)) else { return Ok(()) };
         let Some(chain) = chain_to(conv, &leaf) else { return Ok(()) };
@@ -945,7 +1033,7 @@ impl Round<'_> {
                     project: meta.project.clone(),
                     name: meta.name.clone(),
                     cwd: meta.cwd.clone(),
-                    title: conv.title.clone(),
+                    title: conv.shown(),
                     ts: leaf_seg.ts,
                 });
                 return Ok(());
@@ -1031,6 +1119,40 @@ impl Round<'_> {
             out.others.push(Elsewhere { sid: meta.sid.clone(), device: last_dev });
         }
         out.changed.push(Changed { sid: meta.sid, cwd });
+        Ok(())
+    }
+}
+
+impl Round<'_> {
+    /// A conversation deleted on some device: takes this device's session file away
+    /// (kept as a fork if it holds turns not written out yet) and what's known of it.
+    fn forget(&self, st: &mut State, cid: &str, out: &mut Tick) -> Result<(), String> {
+        let conv = st.convs.get_mut(cid).unwrap();
+        if conv.segs.is_empty() && conv.local.is_none() {
+            return Ok(());
+        }
+        let sid = conv.meta.as_ref().map(|m| m.sid.clone()).unwrap_or_default();
+        if let Some(l) = conv.local.take() {
+            if let Ok(data) = std::fs::read(&l.path) {
+                if data.len() as u64 > l.synced {
+                    let forks = self.v.state_dir.join(FORKS);
+                    std::fs::create_dir_all(&forks).map_err(|e| e.to_string())?;
+                    let stem = l.path.file_stem().and_then(|n| n.to_str()).unwrap_or("session");
+                    let name = format!("{stem}-{}.jsonl", now_ms());
+                    write_atomic(&forks.join(&name), &seal_blob(self.key, &fork_aad(self.key, &name), &data)?)?;
+                    out.forked += 1;
+                }
+                std::fs::remove_file(&l.path).map_err(|e| e.to_string())?;
+            }
+            st.heads.remove(&l.path);
+            out.deleted.push(Changed { sid: sid.clone(), cwd: l.cwd.clone() });
+        }
+        let conv = st.convs.get_mut(cid).unwrap();
+        conv.segs.clear();
+        conv.bad.clear();
+        conv.busy.clear();
+        (conv.title, conv.name) = (String::new(), String::new());
+        st.dirty = true;
         Ok(())
     }
 }
@@ -1166,6 +1288,30 @@ impl Vault {
         }
     }
 
+    /// Deletes a conversation on every device: a sealed mark in its folder (which
+    /// stays, so a device that was off doesn't bring it back), and its segments and
+    /// busy marks go. This device's session file goes in the same round as on the
+    /// others (`Round::forget`).
+    pub fn delete(&self, pass: &dyn Fn() -> Result<String, String>, sid: &str) -> Result<(), String> {
+        let key = self.key(pass)?;
+        let cid = conv_id(&key, sid);
+        let dir = self.root.join(CONVS).join(&cid);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let plain = serde_json::json!({ "dev": self.me, "ts": now_ms() }).to_string();
+        write_atomic(&dir.join(DELETED), &seal_blob(&key, &deleted_aad(&cid), plain.as_bytes())?)?;
+        for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = f.file_name().to_string_lossy().to_string();
+            if name.ends_with(".seg") || (name.starts_with("busy-") && name.ends_with(".b")) {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+        with_state(&self.state_dir, &key, |st| {
+            let conv = st.convs.entry(cid).or_default();
+            conv.deleted = true;
+            st.dirty = true;
+        })
+    }
+
     /// Shares this device's AI use (`mine`, when it changed) and returns the other
     /// devices' (what they last wrote). Opaque JSON for the app; sealed here.
     pub fn usage(&self, pass: &dyn Fn() -> Result<String, String>, mine: Option<&Value>) -> Result<Vec<Value>, String> {
@@ -1222,7 +1368,7 @@ impl Vault {
         let mut hits = with_state(&self.state_dir, &key, |st| {
             let mut out = Vec::new();
             for (cid, conv) in &st.convs {
-                let (None, Some(meta)) = (&conv.local, &conv.meta) else { continue };
+                let (None, Some(meta), false) = (&conv.local, &conv.meta, conv.deleted) else { continue };
                 let Some(chain) = main_leaf(conv).and_then(|leaf| chain_to(conv, &leaf)) else { continue };
                 let Some(bytes) = round.chain_bytes(cid, &chain) else { continue };
                 let mut hit = empty_hit(meta.cwd.clone(), meta.sid.clone());
@@ -1366,6 +1512,11 @@ pub async fn vault_open(app: tauri::AppHandle, dir: String, device: String, id: 
 #[tauri::command]
 pub async fn vault_append(app: tauri::AppHandle, dir: String, device: String, id: String, said: Vec<Said>) -> Result<Opened, String> {
     blocking(move || vault(&app, &dir, &device)?.append(&crate::share::passphrase, &id, &said)).await
+}
+
+#[tauri::command]
+pub async fn vault_delete(app: tauri::AppHandle, dir: String, device: String, session_id: String) -> Result<(), String> {
+    blocking(move || vault(&app, &dir, &device)?.delete(&crate::share::passphrase, &session_id)).await
 }
 
 #[tauri::command]
@@ -1572,6 +1723,47 @@ mod tests {
         assert_eq!(a.read(f), before);
         assert_eq!(a.tick(&[]).changed.len(), 1);
         assert_eq!(a.read(f), b.read(f));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_name_given_shows_and_a_deleted_conversation_goes_everywhere() {
+        let base = temp("delete");
+        std::fs::create_dir_all(base.join("sync")).unwrap();
+        let (a, b, phone) = (Dev::new(&base, "laptop"), Dev::new(&base, "desktop"), Dev::new(&base, "phone"));
+        let f = "1797_dddd1234.jsonl";
+        let sid = "dddd1234-0000";
+        std::fs::create_dir_all(a.file(f).parent().unwrap()).unwrap();
+        a.append(f, &start(&a.project.to_string_lossy(), sid, "Fix the greeting"));
+        a.tick(&[]);
+        b.tick(&[]);
+        assert_eq!(b.read(f), a.read(f));
+
+        // Renamed with Lumo Code's /rename: the lists in the sync folder show the name.
+        a.append(f, "{\"seq\":2,\"ts\":1002,\"kind\":\"name\",\"body\":{\"name\":\"Greeting\"}}\n");
+        a.tick(&[]);
+        assert_eq!(phone.v.browse(&pass).unwrap()[0].title, "Greeting");
+        a.append(f, "{\"seq\":3,\"ts\":1003,\"kind\":\"name\",\"body\":{\"name\":\"-\"}}\n");
+        a.tick(&[]);
+        assert_eq!(phone.v.browse(&pass).unwrap()[0].title, "Fix the greeting");
+        b.tick(&[]);
+
+        // The laptop goes on without syncing yet; the desktop deletes the conversation.
+        a.append(f, &line(4, "assistant", "Not written out yet."));
+        b.v.delete(&pass, sid).unwrap();
+        let t = b.tick(&[]);
+        assert_eq!(t.deleted, vec![Changed { sid: sid.into(), cwd: b.project.to_string_lossy().into() }]);
+        assert!(!b.file(f).exists());
+        // The laptop's file goes too, its unsent turn kept as a fork.
+        let t = a.tick(&[]);
+        assert_eq!((t.deleted.len(), t.forked, t.total), (1, 1, 0));
+        assert!(!a.file(f).exists());
+        assert!(phone.v.browse(&pass).unwrap().is_empty());
+        // Only the mark is left in the sync folder, and it doesn't come back.
+        let left: Vec<String> = walk(&base.join("sync").join(CONVS)).iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
+        assert_eq!(left, vec![DELETED.to_string()]);
+        a.append(f, &start(&a.project.to_string_lossy(), sid, "Fix the greeting"));
+        assert_eq!(a.tick(&[]).pushed, 0);
         let _ = std::fs::remove_dir_all(&base);
     }
 

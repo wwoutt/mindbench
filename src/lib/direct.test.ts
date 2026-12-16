@@ -70,4 +70,12 @@ describe("choosing the engine", () => {
     // Lumo Code chosen but missing: the app says it's missing instead of switching.
     expect([useDirect("lumo", true), useDirect("lumo", false)]).toEqual([false, false]);
   });
+  it("takes a name given, and an empty one goes back to the first question", () => {
+    const base = [
+      { kind: "session", body: { cwd: "/p", session_id: "n1", engine: "mindbench" } },
+      { kind: "user", body: { text: "Fix the tests" } },
+    ];
+    expect(fromLines("n1", "/p", [...base, { kind: "name", body: { name: "Tests" } }]).title).toBe("Tests");
+    expect(fromLines("n1", "/p", [...base, { kind: "name", body: { name: "Tests" } }, { kind: "name", body: { name: "-" } }]).title).toBe("Fix the tests");
+  });
 });

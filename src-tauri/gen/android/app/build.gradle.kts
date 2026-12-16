@@ -25,6 +25,22 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
+    // Release APKs are signed with Mindbench's own key, so Android only takes
+    // updates signed with it (and the app checks that too, apk_update.rs). The key
+    // stays out of the repository: MINDBENCH_ANDROID_KEYSTORE is its path and
+    // MINDBENCH_ANDROID_KEYSTORE_PASSWORD its password (GitHub secrets in the
+    // release workflow, ~/.tauri on the maintainer's computer).
+    val keystore = System.getenv("MINDBENCH_ANDROID_KEYSTORE")?.takeIf { it.isNotBlank() }
+    signingConfigs {
+        if (keystore != null) {
+            create("mindbench") {
+                storeFile = file(keystore)
+                storePassword = System.getenv("MINDBENCH_ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = "mindbench"
+                keyPassword = System.getenv("MINDBENCH_ANDROID_KEYSTORE_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         getByName("debug") {
             manifestPlaceholders["usesCleartextTraffic"] = "true"
@@ -39,6 +55,7 @@ android {
             }
         }
         getByName("release") {
+            if (keystore != null) signingConfig = signingConfigs.getByName("mindbench")
             optimization {
                enable = true
             }

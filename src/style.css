@@ -102,6 +102,12 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   padding: 5px 8px; border-radius: 7px; cursor: pointer;
 }
 .session:hover { background: var(--panel-2); }
+/* A conversation in the list with its rename and delete buttons (SessionRow.vue). */
+.session-row { display: flex; align-items: center; gap: 2px; }
+.session-row .session { flex: 1; min-width: 0; }
+.session-row .icon-btn { font-size: 13px; padding: 0 3px; }
+.session-row:hover .icon-btn.quiet, .session-row:focus-within .icon-btn.quiet { opacity: 1; }
+.session-edit { flex: 1; min-width: 0; padding: 4px 8px; font: inherit; }
 .session.on { background: var(--panel-2); box-shadow: inset 2px 0 0 var(--accent); }
 .session-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-time { color: var(--muted); font-size: 11px; flex: none; }

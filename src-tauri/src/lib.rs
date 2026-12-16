@@ -15,6 +15,7 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 mod ai;
+mod apk_update;
 mod chat;
 pub mod people;
 pub mod guard;
@@ -451,6 +452,7 @@ pub fn run() {
             engine::engine_cancel,
             engine::engine_context,
             sessions::engine_sessions,
+            sessions::session_delete,
             sessions::engine_session_read,
             sessions::engine_session_append,
             guard::guard_allow,
@@ -460,9 +462,12 @@ pub fn run() {
             vault::vault_browse,
             vault::vault_open,
             vault::vault_append,
+            vault::vault_delete,
             phone::phone_find_sync,
             phone::phone_files_access,
             phone::phone_files_ask,
+            apk_update::android_update_check,
+            apk_update::android_update_install,
             vault::vault_fork_read,
             vault::vault_fork_delete,
             share::share_passphrase_set,

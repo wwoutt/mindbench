@@ -1,18 +1,21 @@
 <!-- Mindbench. Copyright (C) 2026 wwoutt. GPL-3.0-or-later. -->
 <script setup lang="ts">
 import { agents } from "../lib/agent";
-import { ago, t } from "../lib/i18n";
+import { t } from "../lib/i18n";
 import { keysOf } from "../lib/shortcuts";
 import { projects, settings } from "../lib/settings";
 import { sync } from "../lib/sync";
 import UsageCard from "./UsageCard.vue";
 import { usesLumo } from "../lib/usage";
 import UpdateBanner from "./UpdateBanner.vue";
+import SessionRow from "./SessionRow.vue";
 
 defineProps<{ view: string; activeProject: string | null; activeSession: string | null; area: "chat" | "code"; chatCwd: string | null }>();
 const emit = defineEmits<{
   newSession: [cwd: string];
   open: [cwd: string, sessionId: string];
+  rename: [cwd: string, sessionId: string, name: string];
+  remove: [cwd: string, sessionId: string, title: string];
   addProject: [];
   removeProject: [cwd: string];
   selectProject: [cwd: string];
@@ -46,19 +49,19 @@ function folderName(p: string) {
         <div class="side-label">{{ t("chats") }}</div>
         <div class="sessions flat">
           <div v-if="!chatCwd || !agents.get(chatCwd)?.sessionList.length" class="muted small pad">{{ t("noChats") }}</div>
-          <button
+          <SessionRow
             v-for="s in (chatCwd && agents.get(chatCwd)?.sessionList) || []"
+            :id="s.sessionId"
             :key="s.sessionId"
-            class="session"
-            :class="{ on: view === 'chat' && s.sessionId === activeSession }"
-            @click="emit('open', chatCwd!, s.sessionId)"
-          >
-            <span class="session-title">{{ s.title || t("newChat") }}</span>
-            <span v-if="sync.remoteBusy[s.sessionId]" class="elsewhere-mark busy" :title="t('syncBusyHere', { device: sync.remoteBusy[s.sessionId] })">⇄</span>
-            <span v-else-if="sync.lastOn[s.sessionId]" class="elsewhere-mark" :title="t('syncLastOn', { device: sync.lastOn[s.sessionId] })">⇄</span>
-            <span class="session-time">{{ ago(s.updatedAt) }}</span>
-            <span v-if="agents.get(chatCwd!)?.sessions.get(s.sessionId)?.busy" class="dot busy" />
-          </button>
+            :title="s.title"
+            :updated-at="s.updatedAt"
+            :fallback="t('newChat')"
+            :on="view === 'chat' && s.sessionId === activeSession"
+            :busy="!!agents.get(chatCwd!)?.sessions.get(s.sessionId)?.busy"
+            @open="emit('open', chatCwd!, s.sessionId)"
+            @rename="(name) => emit('rename', chatCwd!, s.sessionId, name)"
+            @remove="emit('remove', chatCwd!, s.sessionId, s.title || t('newChat'))"
+          />
         </div>
       </div>
     </template>
@@ -87,19 +90,19 @@ function folderName(p: string) {
         </div>
         <div v-if="p === activeProject" class="sessions">
           <div v-if="!agents.get(p)?.sessionList.length" class="muted small pad">{{ t("noSessions") }}</div>
-          <button
+          <SessionRow
             v-for="s in agents.get(p)?.sessionList ?? []"
+            :id="s.sessionId"
             :key="s.sessionId"
-            class="session"
-            :class="{ on: view === 'chat' && s.sessionId === activeSession }"
-            @click="emit('open', p, s.sessionId)"
-          >
-            <span class="session-title">{{ s.title || t("newSession") }}</span>
-            <span v-if="sync.remoteBusy[s.sessionId]" class="elsewhere-mark busy" :title="t('syncBusyHere', { device: sync.remoteBusy[s.sessionId] })">⇄</span>
-            <span v-else-if="sync.lastOn[s.sessionId]" class="elsewhere-mark" :title="t('syncLastOn', { device: sync.lastOn[s.sessionId] })">⇄</span>
-            <span class="session-time">{{ ago(s.updatedAt) }}</span>
-            <span v-if="agents.get(p)?.sessions.get(s.sessionId)?.busy" class="dot busy" />
-          </button>
+            :title="s.title"
+            :updated-at="s.updatedAt"
+            :fallback="t('newSession')"
+            :on="view === 'chat' && s.sessionId === activeSession"
+            :busy="!!agents.get(p)?.sessions.get(s.sessionId)?.busy"
+            @open="emit('open', p, s.sessionId)"
+            @rename="(name) => emit('rename', p, s.sessionId, name)"
+            @remove="emit('remove', p, s.sessionId, s.title || t('newSession'))"
+          />
         </div>
       </div>
     </div>

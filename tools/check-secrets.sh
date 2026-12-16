@@ -13,7 +13,7 @@ cached=(--cached)
 [[ "${1:-}" == "--all" ]] && cached=()
 
 # Files that should never be in the repository at all.
-bad_names='(^|/)(\.env(\..*)?|.*\.(key|pem|p12|pfx|keystore)|id_(rsa|ed25519|ecdsa)|credentials\.json|secrets\.json|\.npmrc|\.lumo/.*)$'
+bad_names='(^|/)(\.env(\..*)?|.*\.(key|pem|p12|pfx|keystore|jks)|id_(rsa|ed25519|ecdsa)|credentials\.json|secrets\.json|\.npmrc|\.lumo/.*)$'
 if [[ ${#cached[@]} -gt 0 ]]; then
   files=$(git diff --cached --name-only --diff-filter=ACMR)
 else

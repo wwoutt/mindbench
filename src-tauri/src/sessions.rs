@@ -73,13 +73,15 @@ pub fn list(sessions: &Path, cwd: &str) -> Vec<Listed> {
     out
 }
 
-/// A conversation's title: the last one the own engine set, else its first question.
+/// A conversation's title: the last name given (Lumo Code's `/rename` writes a
+/// `name` line, the own engine a `mindbench` line with a title), else its first
+/// question. An empty name goes back to the first question.
 fn title(file: &Path) -> Option<String> {
     let f = std::fs::File::open(file).ok()?;
     let (mut set, mut first) = (None, None);
     for line in BufReader::new(f).lines().map_while(Result::ok) {
         let quick_user = first.is_none() && line.contains("\"kind\":\"user\"");
-        if !quick_user && !line.contains("\"kind\":\"mindbench\"") {
+        if !quick_user && !line.contains("\"kind\":\"mindbench\"") && !line.contains("\"kind\":\"name\"") {
             continue;
         }
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
@@ -90,6 +92,7 @@ fn title(file: &Path) -> Option<String> {
                     set = Some(t.to_string());
                 }
             }
+            Some("name") => set = v.pointer("/body/name").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty() && *t != "-").map(String::from),
             _ => {}
         }
     }
@@ -145,6 +148,23 @@ pub fn append(sessions: &Path, cwd: &str, id: &str, lines: &[Value]) -> Result<u
     f.write_all(&out).map_err(|e| e.to_string())?;
     f.flush().map_err(|e| e.to_string())?;
     Ok(std::fs::metadata(&file).map_err(|e| e.to_string())?.len())
+}
+
+/// Removes a conversation's file from this device (the vault takes it out of the
+/// sync folder, see `Vault::delete`). A file that is already gone is fine.
+pub fn delete(sessions: &Path, cwd: &str, id: &str) -> Result<(), String> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("bad session id".into());
+    }
+    match find(&folder(sessions, cwd), id) {
+        Some(f) => std::fs::remove_file(f).map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
+}
+
+#[tauri::command]
+pub fn session_delete(cwd: String, id: String) -> Result<(), String> {
+    delete(&sessions_dir()?, &cwd, &id)
 }
 
 #[tauri::command]
@@ -211,6 +231,16 @@ mod tests {
         // A title the user gave wins.
         append(&s, cwd, "ab12", &[json!({"kind":"mindbench","body":{"title":"Tests"}})]).unwrap();
         assert_eq!(list(&s, cwd)[0].title.as_deref(), Some("Tests"));
+        // So does a name given later (Lumo Code's `/rename`); an empty one goes back.
+        append(&s, cwd, "ab12", &[json!({"kind":"name","body":{"name":"Login"}})]).unwrap();
+        assert_eq!(list(&s, cwd)[0].title.as_deref(), Some("Login"));
+        append(&s, cwd, "ab12", &[json!({"kind":"name","body":{"name":""}})]).unwrap();
+        assert_eq!(list(&s, cwd)[0].title.as_deref(), Some("Fix the tests"));
+        // Deleting takes the file away; again is fine.
+        delete(&s, cwd, "ab12").unwrap();
+        assert!(list(&s, cwd).is_empty());
+        delete(&s, cwd, "ab12").unwrap();
+        assert!(delete(&s, cwd, "../x").is_err());
         assert!(append(&s, cwd, "../x", &[json!({"kind":"session"})]).is_err());
     }
 

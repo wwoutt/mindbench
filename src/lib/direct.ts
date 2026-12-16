@@ -164,8 +164,16 @@ export function newLines(c: Pick<DirectChat, "id" | "cwd" | "messages" | "mode" 
 export function fromLines(id: string, cwd: string, lines: Line[]): Omit<DirectChat, "size" | "writing"> {
   const c: Omit<DirectChat, "size" | "writing"> = { id, cwd, title: null, updated: new Date(0).toISOString(), messages: [], own: false, saved: 0, meta: "", summarySaved: 0 };
   let pending: string[] = [];
+  // A name given (Lumo Code's `/rename`, or renaming in the list): "" or "-" goes
+  // back to the first question.
+  let named: string | null | undefined;
   for (const l of lines) {
     const b = l.body ?? {};
+    if (l.kind === "name") {
+      const n = typeof b.name === "string" ? b.name.trim() : "";
+      named = n && n !== "-" ? n : null;
+      continue;
+    }
     if (l.ts) c.updated = new Date(l.ts).toISOString();
     if (l.kind === "session") c.own = b.engine === "mindbench";
     else if (l.kind === "user" && typeof b.text === "string") {
@@ -197,6 +205,7 @@ export function fromLines(id: string, cwd: string, lines: Line[]): Omit<DirectCh
     }
   }
   c.saved = c.messages.length;
+  if (named !== undefined) c.title = named ?? (c.messages.find((m) => m.role === "user")?.content?.slice(0, 80) || null);
   // A file always has its session line: not "nothing written yet".
   if (!c.meta) c.meta = JSON.stringify({ mode: null, allowEdits: false });
   return c;

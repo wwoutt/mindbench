@@ -91,6 +91,10 @@ refused.
   you sync yourself (Syncthing, Nextcloud, a NAS), encrypted with your passphrase.
 - **Notifications** when Lumo finishes a long task (15 seconds or more) or asks for
   permission while you work in another window.
+- **Rename or delete a conversation**: hover it in the list for ✎ and 🗑, or
+  double-click its title. A name goes with the conversation to your other devices;
+  an empty name goes back to its first question. Deleting asks first and, with sync
+  on, deletes it on every device.
 - **Export a conversation as Markdown**, with messages, tool calls and diffs.
 - **Command palette and shortcuts**: Ctrl+K (⌘K on a Mac) for every action.
 - **Chat**: conversations without a project, read-only, through Lumo Code. Or open
@@ -404,6 +408,16 @@ How it works:
   out in plain text; open one to read it, and link its project to carry on.
 - Only the conversation travels, not your project's files: keep those in sync with git
   (or Syncthing) yourself.
+- **Renaming** writes the name into the conversation (Lumo Code's own `/rename`, a
+  `name` line in the session; no AI is asked), so it travels like a turn. A Lumo Code
+  conversation can only be renamed where Lumo Code runs: its hash chain must stay
+  intact.
+- **Deleting** leaves a sealed `deleted.d` mark in the conversation's folder and takes
+  its segments away. Each device removes its own session file in its next round and
+  never writes that conversation out again, so it doesn't come back from a device that
+  was off. A device that still had turns not written out keeps them under
+  **Other devices > Forks**. Signed in to Proton, Lumo Code also saved the session to
+  your Lumo account: delete it there in Lumo if you want it gone from there too.
 
 For switching within seconds, turn on **Watch for Changes** for the folder in Syncthing
 and set **fsWatcherDelayS** (folder, Advanced) to 1, on every device and on the NAS. By
@@ -695,6 +709,28 @@ restart** downloads it, checks its signature against the public key in
 with the matching private key is refused. Running replies stop on restart; your
 conversations stay saved.
 
+**The phone app** updates itself from the same releases, without an app store or a
+cable. Shortly after start (and at most every 6 hours) it looks for a newer release
+with a phone app in it; a card on the chats screen offers **Download and install**,
+and **Check for updates** at the bottom looks right away. The first time, Android
+asks you to allow "Install unknown apps" for Mindbench. Only Mindbench's own builds
+are installed, never a fork's (`src-tauri/src/apk_update.rs`):
+
+- The APK must carry a valid signature of the update key, the same key as the
+  desktop updates. The public half is built into the app; a fork doesn't have the
+  private half.
+- The APK must be this app, newer, and signed with the same Android certificate as
+  the app installed now. Android checks that too when it installs; Mindbench checks it
+  first and refuses a wrong file with a reason.
+- Where it looks is built in (`wwoutt/mindbench` releases), and only published
+  releases count. Android always asks you to confirm the install.
+
+A phone app installed before 0.8 (signed with a development key) can't update to a
+release this way: Android only installs over an app signed with the same key.
+Uninstall it once and install the APK from the release; after that it updates
+itself. Uninstalling removes the phone's own chats and keys; the computer's
+conversations stay in the sync folder and keys come back from the shared settings.
+
 ## Development
 
 Needs Node.js 20+ and Rust. On Linux also the WebKitGTK 4.1 development files
@@ -762,12 +798,22 @@ npx tauri android build --debug --target aarch64 --apk
 The APK lands in `src-tauri/gen/android/app/build/outputs/apk/`. The Android project
 itself (`src-tauri/gen/android`) is in the repository; its build output isn't.
 
+A release build (without `--debug`) is signed with Mindbench's own Android key when
+`MINDBENCH_ANDROID_KEYSTORE` (path of the keystore) and
+`MINDBENCH_ANDROID_KEYSTORE_PASSWORD` are set; the keystore is kept outside the
+repository, like the update key. Releases need both keys: see
+[Making a release](#making-a-release).
+
 ### Making a release
 
 1. Once: add two repository secrets, `TAURI_SIGNING_PRIVATE_KEY` (the contents of
    the private signing key, kept outside the repository) and
    `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (empty if it has none). Keep a backup of the
    private key: without it, installed copies can never be updated again.
+   For the phone app, two more: `MINDBENCH_ANDROID_KEYSTORE` (the Android keystore,
+   base64) and `MINDBENCH_ANDROID_KEYSTORE_PASSWORD`. Back that keystore up too: a
+   phone app signed with another one can't update the installed app. Without these
+   secrets the release simply has no phone app.
 2. Write what changed in `CHANGELOG.md` and rename its `## Unreleased` heading to the
    new version, e.g. `## 0.3.0`. That text becomes the release text on GitHub and the
    "What's new" text Mindbench shows before updating.
@@ -790,7 +836,8 @@ itself (`src-tauri/gen/android`) is in the repository; its build output isn't.
 | `src-tauri/src/files.rs` | Project files for `@`, reverting a file, opening files, saving an export |
 | `src-tauri/src/search.rs` | Search in Lumo Code's session files (and, through `vault.rs`, the sync folder) |
 | `src-tauri/src/sync.rs` | Sync folder check, device name, reading a session as steps |
-| `src-tauri/src/vault.rs` | Conversations across devices: encrypted segments, taking over, forks, the phone's turns |
+| `src-tauri/src/apk_update.rs`, `src/mobile/update.ts` | The phone app's updates from GitHub releases, only when signed with Mindbench's keys |
+| `src-tauri/src/vault.rs` | Conversations across devices: encrypted segments, taking over, forks, the phone's turns, names and deleting |
 | `src-tauri/examples/vault_cli.rs` | Dev only: `vault.rs` over stdin/stdout, for the dev bridge and tests |
 | `src-tauri/src/share.rs` | Settings and keys shared through the sync folder, encrypted |
 | `src/lib/rpc.ts` | JSON-RPC 2.0 over newline-delimited JSON |
@@ -805,6 +852,7 @@ itself (`src-tauri/gen/android`) is in the repository; its build output isn't.
 | `src/lib/freeAis.ts` | Free AIs and their free limits, with sources (for spreading work over them); what an AI costs |
 | `src/lib/freeUse.ts` | How much free use each AI, and the whole list, has left today (for the labels) |
 | `src/components/AiCost.vue`, `FreeToday.vue` | The cost label of an AI, and the free use left today |
+| `src/components/SessionRow.vue` | A conversation in the sidebar: open, rename in place, delete |
 | `src/MobileApp.vue` | The phone app's screens (Android): chats, one chat, the AIs |
 | `src/mobile/phone.ts` | The phone's AIs, chats and use; sending a chat, moving on to the next AI; going on in the computer's conversations |
 | `src-tauri/src/portable.rs` | The portable Windows version: its data folder next to `mindbench.exe` |
@@ -814,7 +862,7 @@ itself (`src-tauri/gen/android`) is in the repository; its build output isn't.
 | `src/lib/direct.ts` | Without Lumo Code: stands in for `lumo acp`; chats, and the own engine's tool loop in Code |
 | `src/lib/engine.ts` | The own engine's tools as offered to the AI, its instructions, how a tool call shows |
 | `src/lib/engineMode.ts` | Whether Mindbench runs without Lumo Code, and with which AIs |
-| `src-tauri/src/sessions.rs` | The own engine's conversations as session files, the way Lumo Code keeps them |
+| `src-tauri/src/sessions.rs` | The own engine's conversations as session files, the way Lumo Code keeps them; titles and deleting |
 | `src/lib/context.ts` | How much one request of the own engine may hold, and making long conversations fit |
 | `src-tauri/src/engine.rs` | The own engine's tools on this computer: read, list, find, search, edit, write, run a command, inside the project |
 | `src-tauri/src/people.rs` | Several people in one sync folder: each passphrase opens its own space |
