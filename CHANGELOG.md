@@ -3,7 +3,7 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
-## Unreleased
+## 0.7.0
 
 - New: more out of free use. Free AIs and your own server now go before paid ones
   (**Free first**, on by default), and paid AIs can be set to *Ask first* or *Never*.
@@ -23,8 +23,8 @@ release text on GitHub and the "What's new" text Mindbench shows before updating
   phone the AI reads no files and runs nothing; a long conversation goes along with
   its earlier part summed up. This replaces **Continue on phone**, which made a copy
   that stayed on the phone.
-- Fixed: when Mindbench moved on to Gemini with Lumo Code (in Code or a chat), its first tool call
-  failed ("arguments … were not a valid JSON object: {}{…}") and Gemini then refused
+- Fixed: when Mindbench moved on to Gemini with Lumo Code (in Code or a chat), its
+  first tool call failed ("arguments … were not a valid JSON object: {}{…}") and Gemini then refused
   the conversation. Gemini sends a tool call's arguments as `{}` and then whole, and
   Lumo Code glues them together. Moving on by itself now skips Gemini for Lumo Code
   (you can still pick it yourself); Mindbench's own engine now takes the whole
