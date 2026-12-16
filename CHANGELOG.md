@@ -5,6 +5,15 @@ release text on GitHub and the "What's new" text Mindbench shows before updating
 
 ## Unreleased
 
+- Smarter syncing: every 2 seconds while you are at it, then as often as you choose
+  when it's quiet (Settings › Other devices: 10 seconds to 5 minutes, 30 seconds by
+  default), and rarely in the background. Your own answers still go out at once.
+  Saves your server, battery and data when nothing happens.
+- New: sync without another app. In Settings > Other devices, choose **A WebDAV
+  server** (Nextcloud, ownCloud, a NAS with WebDAV) and Mindbench keeps the encrypted
+  sync folder there itself: no Syncthing needed on the computer or the phone. A sync
+  folder used until now goes along the first time. The server only sees encrypted
+  files; the password stays in the keyring.
 - New: the phone app updates itself from GitHub releases, no cable or app store
   needed. A card on the chats screen offers the new version; Android asks you to
   confirm. Only Mindbench's own builds are installed: the download must be signed

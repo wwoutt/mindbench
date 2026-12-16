@@ -87,8 +87,9 @@ refused.
   later edits are never overwritten.
 - **Search all conversations**, in Chat and every project, also those from your other
   devices (including projects not linked here yet), and open a result.
-- **Carry on on any device**: the same conversation, within seconds, through a folder
-  you sync yourself (Syncthing, Nextcloud, a NAS), encrypted with your passphrase.
+- **Carry on on any device**: the same conversation, within seconds, encrypted with
+  your passphrase: on a WebDAV server Mindbench talks to itself (Nextcloud, a NAS; no
+  other app needed), or through a folder you sync yourself (Syncthing).
 - **Notifications** when Lumo finishes a long task (15 seconds or more) or asks for
   permission while you work in another window.
 - **Rename or delete a conversation**: hover it in the list for ✎ and 🗑, or
@@ -387,10 +388,17 @@ no server or account of its own, and everything in the folder is encrypted.
 
 How it works:
 
-- Every two seconds, and right after each turn, Mindbench writes what this device's
-  conversations gained into the folder, and takes in what the other devices' gained.
-  Lumo Code only ever adds to a session file, so only the new part travels: a small
-  encrypted *segment* per turn.
+- Right after each turn, and in sync rounds now and then, Mindbench writes what this
+  device's conversations gained into the folder, and takes in what the other devices'
+  gained. Lumo Code only ever adds to a session file, so only the new part travels: a
+  small encrypted *segment* per turn.
+- Nothing tells Mindbench when another device writes, so it looks: every 2 seconds
+  while you are at it (typing, an answer, another device running a turn), until 2
+  minutes after the last of those; then as often as **Look at other devices when it's
+  quiet** says (10 seconds to 5 minutes, 30 seconds by default); in the background at
+  most every 2 minutes, and at once when you bring the window back
+  (`src/lib/pace.ts`). That saves your server, battery and data plan when nothing
+  happens. On the phone an open computer conversation is read again the same way.
 - Your conversations are in your list as usual, with their project. A conversation last
   used elsewhere shows ⇄; hover it to see where. Open it and carry on: Lumo Code picks up
   the same session, with its whole history, on whichever AI you use there.
@@ -434,6 +442,37 @@ one that contains it). Clear the folder field to stop.
 
 Mindbench 0.4 put plain copies in `<folder>/<device name>/`; each device removes its own
 once it runs 0.5. Update all devices: 0.4 can't read the new format.
+
+### On a WebDAV server, without another app
+
+Instead of a folder another app keeps in step, Mindbench can keep the sync folder on
+a WebDAV server itself: Nextcloud, ownCloud, a NAS with WebDAV, or any other WebDAV
+server. Then no Syncthing is needed on any device, the phone included.
+
+1. Make a folder for it on the server, e.g. `Mindbench` in Nextcloud. Its WebDAV
+   address is then `https://<your cloud>/remote.php/dav/files/<user>/Mindbench/`.
+   With Nextcloud, make an app password (Settings › Security) for Mindbench.
+2. In **Settings > Other devices**, choose **A WebDAV server**, fill in the address,
+   user name and password, and **Connect**. Mindbench checks it can write there. A
+   sync folder you used until now goes along to the server the first time.
+3. Set your passphrase as usual. On the phone: **AIs > From your computer > WebDAV
+   server**, the same address and login, then your passphrase.
+
+How it works (`src-tauri/src/remote.rs`): the rest of Mindbench works as before on a
+private copy of the server folder in its own data folder, and before each sync round
+a *mirror* round brings that copy and the server in step; right after the round,
+what it wrote goes up at once. A round lists the server folder level by level and
+skips conversations whose folder hasn't changed, so it costs a few small requests.
+What changed on one side goes to the other, deletions included; a file changed on
+both sides (only the few that are rewritten, like the shared settings) goes by the
+newest, as with Syncthing. A local copy that was thrown away, or a server folder that
+is gone, never counts as "everything was deleted": nothing is deleted anywhere then.
+
+The server only ever sees the encrypted files, with hashed names. The password stays
+in the device's keyring (on the phone: the app's private folder) and is never
+shared. Use an `https` address: with plain `http` the password crosses the network
+readable (Mindbench warns), though the conversations stay encrypted. The phone syncs
+while Mindbench is open, as with Syncthing.
 
 ### Sharing settings and keys
 
@@ -837,6 +876,7 @@ repository, like the update key. Releases need both keys: see
 | `src-tauri/src/search.rs` | Search in Lumo Code's session files (and, through `vault.rs`, the sync folder) |
 | `src-tauri/src/sync.rs` | Sync folder check, device name, reading a session as steps |
 | `src-tauri/src/apk_update.rs`, `src/mobile/update.ts` | The phone app's updates from GitHub releases, only when signed with Mindbench's keys |
+| `src-tauri/src/remote.rs`, `src/lib/remote.ts` | The sync folder on a WebDAV server: a private local copy kept in step with it |
 | `src-tauri/src/vault.rs` | Conversations across devices: encrypted segments, taking over, forks, the phone's turns, names and deleting |
 | `src-tauri/examples/vault_cli.rs` | Dev only: `vault.rs` over stdin/stdout, for the dev bridge and tests |
 | `src-tauri/src/share.rs` | Settings and keys shared through the sync folder, encrypted |
@@ -877,7 +917,7 @@ repository, like the update key. Releases need both keys: see
 | `src/components/AiChain.vue` | The list of AIs in Settings |
 | `src/lib/changes.ts` | Files changed in a session, for the changes panel |
 | `src/lib/exportMd.ts` | A conversation as Markdown |
-| `src/lib/sync.ts` | Sync rounds every two seconds, busy marks, linking projects, shared settings |
+| `src/lib/sync.ts`, `src/lib/pace.ts` | Sync rounds (often while active, rarely when quiet), busy marks, linking projects, shared settings |
 | `src/lib/notify.ts` | Desktop notifications |
 | `src/lib/shortcuts.ts` | Keyboard shortcuts |
 | `src/lib/bridge.ts` | Tauri calls, or the dev bridge in a browser |

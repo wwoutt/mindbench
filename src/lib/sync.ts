@@ -15,6 +15,8 @@ import { projects, saveSettings, settings, type Settings } from "./settings";
 import { agents, restartAll, turnHooks, type SessionView } from "./agent";
 import { modelLists } from "./ai";
 import { t } from "./i18n";
+import { mirrorRemote } from "./remote";
+import { roundEvery } from "./pace";
 
 /** A conversation from a project that has no folder on this device yet. */
 export interface Remote {
@@ -102,8 +104,6 @@ const SHARED = [
 /** The ones that change how Lumo Code starts: taking them over restarts it. */
 const LAUNCH = ["provider", "model", "backups", "freeFirst", "privacy", "localOnly", "webSearch", "reasoning", "fullReplies"];
 const APPLIED = "mindbench.sharedApplied";
-/** How often a round runs; Syncthing adds its own delay (see README). */
-const EVERY_MS = 2_000;
 const HEARTBEAT_MS = 20_000;
 
 function sharedSettings(): Record<string, unknown> {
@@ -175,6 +175,10 @@ let skipCwd: string | null = null;
 let chatCwd: string | null = null;
 let timer: ReturnType<typeof setInterval> | undefined;
 let running: Promise<void> | null = null;
+/** When the last round started, and the last sign of activity (pace.ts). */
+let lastRound = 0;
+let lastActivity = Date.now();
+const active = () => (lastActivity = Date.now());
 /** Turns running here, per session (a switch to the next AI nests a turn). */
 const turns = new Map<string, number>();
 const heartbeats = new Map<string, ReturnType<typeof setInterval>>();
@@ -210,6 +214,8 @@ function apply(r: Tick): void {
     for (const s of loadedHere(c.sessionId)) if (!s.busy) s.loaded = false;
     sync.changedAt[c.sessionId] = Date.now();
   }
+  // Another device is at it: keep looking often for a while.
+  if (r.changed.length || r.deleted?.length) active();
   // Deleted on another device: gone from the lists here, and closed if open.
   for (const d of r.deleted ?? []) for (const a of agents.values()) a.forget(d.sessionId);
   // New conversations from elsewhere show up in their project's list.
@@ -226,11 +232,22 @@ export function syncNow(): Promise<void> {
   if (running) return running;
   if (!settings.syncDir.trim() || !sync.sharing) return Promise.resolve();
   sync.busy = true;
+  lastRound = Date.now();
   running = (async () => {
     try {
+      // On a WebDAV server: take in what changed there first, and after the round
+      // send what it wrote here at once (remote.ts).
+      if (settings.syncUrl) {
+        await mirrorRemote(settings.syncUrl, settings.syncUser, false, settings.syncSeed);
+        if (settings.syncSeed) {
+          settings.syncSeed = "";
+          saveSettings();
+        }
+      }
       const args = { places: places(), chat: chatCwd, skip: skipCwd, locked: [...turns.keys()] };
       apply(await call<Tick>("vault_tick", { dir: settings.syncDir, device: await deviceName(), args }));
       await shareRound();
+      if (settings.syncUrl) await mirrorRemote(settings.syncUrl, settings.syncUser, true);
     } catch (e) {
       sync.error = String(e);
     } finally {
@@ -246,16 +263,24 @@ export function syncNow(): Promise<void> {
 export async function deleteEverywhere(id: string): Promise<void> {
   if (!settings.syncDir.trim() || !sync.sharing) return;
   await call("vault_delete", { dir: settings.syncDir, device: await deviceName(), sessionId: id });
+  if (settings.syncUrl) void syncNow();
 }
 
 function markBusy(id: string, on: boolean): void {
   if (!settings.syncDir.trim() || !sync.sharing) return;
-  void deviceName().then((device) => call("vault_busy", { dir: settings.syncDir, device, sessionId: id, on }).catch(() => {}));
+  void deviceName()
+    .then((device) => call("vault_busy", { dir: settings.syncDir, device, sessionId: id, on }))
+    // On a server, the other devices should see the mark at once.
+    .then(async () => {
+      if (settings.syncUrl && on) await mirrorRemote(settings.syncUrl, settings.syncUser, true);
+    })
+    .catch(() => {});
 }
 
 // Before a turn: let a running round finish, so the file is up to date and isn't
 // touched while Lumo Code writes; refuse while another device is at it.
 turnHooks.before = async (s) => {
+  active();
   const n = turns.get(s.id) ?? 0;
   if (n === 0) {
     await running;
@@ -268,6 +293,7 @@ turnHooks.before = async (s) => {
 };
 
 turnHooks.after = (s) => {
+  active();
   const n = (turns.get(s.id) ?? 1) - 1;
   if (n > 0) return void turns.set(s.id, n);
   turns.delete(s.id);
@@ -277,7 +303,8 @@ turnHooks.after = (s) => {
   void syncNow(); // hand the finished turn over at once
 };
 
-/** Starts syncing: a round at once and then every two seconds. */
+/** Starts syncing: a round at once, then often while you are at it and less when
+ *  it's quiet (pace.ts), and at once when the window comes back. */
 export function startSync(planCheckDir: string | null, chatDir: string | null): void {
   skipCwd = planCheckDir;
   chatCwd = chatDir;
@@ -290,12 +317,38 @@ export function startSync(planCheckDir: string | null, chatDir: string | null): 
     () => {},
   );
   clearInterval(timer);
-  timer = setInterval(() => void syncNow(), EVERY_MS);
+  timer = setInterval(() => {
+    if (running) return;
+    const every = roundEvery({
+      now: Date.now(),
+      lastActivity,
+      idleSec: settings.syncIdle,
+      hidden: document.visibilityState === "hidden",
+      othersBusy: Object.keys(sync.remoteBusy).length > 0,
+    });
+    if (Date.now() - lastRound >= every) void syncNow();
+  }, 1_000);
+  if (!listening) {
+    listening = true;
+    for (const ev of ["keydown", "pointerdown"]) window.addEventListener(ev, active, { passive: true });
+    document.addEventListener("visibilitychange", onVisible);
+  }
+}
+
+let listening = false;
+function onVisible() {
+  if (document.visibilityState !== "visible") return;
+  active();
+  void syncNow();
 }
 
 // During development a hot reload replaces this module: stop the old one's rounds,
 // or two loops would each take half of the changes.
-import.meta.hot?.dispose(() => clearInterval(timer));
+import.meta.hot?.dispose(() => {
+  clearInterval(timer);
+  for (const ev of ["keydown", "pointerdown"]) window.removeEventListener(ev, active);
+  document.removeEventListener("visibilitychange", onVisible);
+});
 
 /** Links a project from another device to a folder here; its conversations follow. */
 export async function linkProject(project: string, folder: string): Promise<void> {

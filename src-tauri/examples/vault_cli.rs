@@ -36,6 +36,14 @@ fn run(req: &Value) -> Result<Value, String> {
                 _ => sessions::append(&dir, &cwd, &id, req["lines"].as_array().map(Vec::as_slice).unwrap_or(&[])).map(|n| json!(n)),
             };
         }
+        // The sync folder on a WebDAV server (remote.rs): a mirror round for a local copy.
+        "remote_dir" => return Ok(json!(mindbench_lib::remote::copy_in(&PathBuf::from(s("data")), &s("url")))),
+        "remote_check" => return tauri::async_runtime::block_on(mindbench_lib::remote::WebDav::new(&s("url"), &s("user"), &s("password"))?.check()).map(|_| Value::Null),
+        "remote_mirror" => {
+            let seed = Some(s("seed")).filter(|x| !x.is_empty());
+            let out = tauri::async_runtime::block_on(mindbench_lib::remote::mirror_at(&s("url"), &s("user"), &s("password"), &root, req["pushOnly"].as_bool().unwrap_or(false), seed.as_deref()))?;
+            return serde_json::to_value(out).map_err(|e| e.to_string());
+        }
         "engine_context" => return Ok(json!(engine::context(std::path::Path::new(&s("cwd"))))),
         "guard_install" => return guard::guard_install(req["on"].as_bool().unwrap_or(false)).map(|_| Value::Null),
         // Several people in one sync folder (people.rs), as share_passphrase_set and sync_people do.

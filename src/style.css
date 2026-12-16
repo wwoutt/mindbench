@@ -476,6 +476,7 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); 
 .remote-tool.bad { color: var(--bad); }
 .share-head { font-size: 14px; margin: 18px 0 6px; padding-top: 14px; border-top: 1px solid var(--line); }
 .share-form { display: flex; flex-direction: column; gap: 6px; }
+.sync-way { flex-wrap: wrap; gap: 4px 16px; margin: 4px 0 8px; }
 .server-form { display: flex; flex-direction: column; gap: 6px; }
 .people-choice { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 4px 0; }
 .people-choice legend { padding: 0 4px; font-weight: 600; }

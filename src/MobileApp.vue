@@ -11,12 +11,14 @@ import { freeAi, freeLimits } from "./lib/freeAis";
 import { t } from "./lib/i18n";
 import { allRecords, limitState } from "./lib/limits";
 import {
-  browseComputer, chatOf, deleteChat, newChat, openComputer as openRemote, phone, PHONE_PROVIDERS, pullFromComputer, searchComputer, send, sendToComputer, startPulling, stop, urlFor,
+  browseComputer, chatOf, deleteChat, remoteState, newChat, openComputer as openRemote, phone, PHONE_PROVIDERS, pullFromComputer, searchComputer, send, sendToComputer, startPulling, stop, urlFor,
   type ComputerHit, type PhoneChat,
 } from "./mobile/phone";
 import type { Remote } from "./lib/sync";
 import Markdown from "./components/Markdown.vue";
 import AiCost from "./components/AiCost.vue";
+import { connectRemote, explainRemote, forgetRemote, plainHttp } from "./lib/remote";
+import { roundEvery } from "./lib/pace";
 import { apkUpdate, checkApkUpdate, installApkUpdate, startApkUpdateChecks } from "./mobile/update";
 
 type Screen = { name: "chats" } | { name: "chat"; id: string } | { name: "ais" } | { name: "computer" } | { name: "conv"; conv: Remote };
@@ -180,6 +182,33 @@ async function findFolders() {
   if (!phone.computer.dir && found.value.length) phone.computer.dir = found.value[0];
 }
 
+/** The sync folder in a folder Syncthing keeps here, or on a WebDAV server. */
+const way = ref<"folder" | "server">(phone.computer.url ? "server" : "folder");
+const server = ref({ url: phone.computer.url ?? "", user: phone.computer.user ?? "", password: "" });
+const connecting = ref(false);
+
+async function connect() {
+  connecting.value = true;
+  pullError.value = pullNote.value = "";
+  try {
+    const url = server.value.url.trim();
+    const dir = await connectRemote(url, server.value.user.trim(), server.value.password);
+    // Another place: the computer's file is read there again.
+    Object.assign(phone.computer, { url, user: server.value.user.trim(), dir, from: null, ts: 0 });
+    server.value.password = "";
+  } catch (e) {
+    pullError.value = explainRemote(e) ?? explain(e);
+  } finally {
+    connecting.value = false;
+  }
+}
+
+function disconnect() {
+  void forgetRemote();
+  Object.assign(phone.computer, { url: "", user: "", dir: "", from: null, ts: 0 });
+  way.value = "folder";
+}
+
 async function pull() {
   pulling.value = true;
   pullError.value = pullNote.value = "";
@@ -266,6 +295,7 @@ async function refresh() {
     const opened = await openRemote(s.conv.id);
     if (screen.value !== s || (remote.value && phone.busy[remote.value.id])) return;
     // Only when it changed: a notice shown here stays until then.
+    if (stepsSeen && opened.steps.length !== stepsSeen) lastActivity = Date.now();
     if (!remote.value || opened.steps.length !== stepsSeen) remote.value = chatOf(s.conv, opened.steps);
     stepsSeen = opened.steps.length;
     remoteBusy.value = opened.busy;
@@ -275,10 +305,27 @@ async function refresh() {
   }
 }
 
-const REFRESH_MS = 5_000;
+// An open computer conversation is read again often while something happens
+// (typing, a turn here or on the computer), less when it's quiet (lib/pace.ts).
 let refreshing = 0;
-onMounted(() => (refreshing = window.setInterval(() => document.visibilityState === "visible" && void refresh(), REFRESH_MS)));
-onUnmounted(() => clearInterval(refreshing));
+let lastRefresh = 0;
+let lastActivity = Date.now();
+const touch = () => (lastActivity = Date.now());
+onMounted(() => {
+  for (const ev of ["keydown", "pointerdown"]) window.addEventListener(ev, touch, { passive: true });
+  refreshing = window.setInterval(() => {
+    if (document.visibilityState !== "visible") return;
+    const sending = Object.keys(phone.busy).length > 0;
+    const every = roundEvery({ now: Date.now(), lastActivity: sending ? Date.now() : lastActivity, idleSec: 30, hidden: false, othersBusy: !!remoteBusy.value, fastMs: 3_000 });
+    if (Date.now() - lastRefresh < every) return;
+    lastRefresh = Date.now();
+    void refresh();
+  }, 1_000);
+});
+onUnmounted(() => {
+  clearInterval(refreshing);
+  for (const ev of ["keydown", "pointerdown"]) window.removeEventListener(ev, touch);
+});
 
 async function submitRemote() {
   const s = screen.value;
@@ -494,7 +541,33 @@ const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", m
         <div class="m-label">{{ t("mobileFromPc") }}</div>
         <div class="m-item">
           <p class="small">{{ t("mobileFromPcIntro") }}</p>
-          <template v-if="!access">
+          <div class="m-row wrap" role="radiogroup" :aria-label="t('syncWay')">
+            <label class="check"><input v-model="way" type="radio" value="folder" :disabled="!!phone.computer.url" /> <span>{{ t("mobileWayFolder") }}</span></label>
+            <label class="check"><input v-model="way" type="radio" value="server" /> <span>{{ t("mobileWayServer") }}</span></label>
+          </div>
+          <template v-if="way === 'server'">
+            <template v-if="!phone.computer.url">
+              <p class="hint">{{ t("mobileServerSame") }}</p>
+              <input v-model.trim="server.url" type="url" autocomplete="off" spellcheck="false" :placeholder="t('remoteUrl')" />
+              <p v-if="plainHttp(server.url)" class="warning small">{{ t("remoteHttpWarn") }}</p>
+              <input v-model.trim="server.user" autocomplete="off" spellcheck="false" :placeholder="t('remoteUser')" />
+              <input v-model="server.password" type="password" autocomplete="off" :placeholder="t('remotePassword')" />
+              <button class="btn primary" :disabled="!server.url || connecting" @click="connect">{{ connecting ? t("aiChecking") : t("remoteConnect") }}</button>
+            </template>
+            <template v-else>
+              <p class="ok small">✓ {{ t("remoteConnected", { url: phone.computer.url }) }}</p>
+              <p v-if="remoteState.error" class="bad small">{{ remoteState.error }}</p>
+              <input v-if="askPass" v-model="pass" type="password" autocomplete="off" :placeholder="t('mobilePassphrase')" />
+              <div class="m-row wrap">
+                <button class="btn primary" :disabled="(askPass && !pass) || pulling" @click="pull">{{ pulling ? t("aiChecking") : t("mobilePull") }}</button>
+                <button class="btn" @click="disconnect">{{ t("syncStop") }}</button>
+              </div>
+              <p v-if="phone.computer.from" class="muted small">{{ t("mobilePulledFrom", { from: phone.computer.from, when: time(phone.computer.ts) }) }}</p>
+              <p v-if="pullNote" class="ok small">{{ pullNote }}</p>
+            </template>
+            <p v-if="pullError" class="bad small">{{ pullError }}</p>
+          </template>
+          <template v-else-if="!access">
             <p class="small">{{ t("mobileAccessWhy") }}</p>
             <button class="btn primary" @click="call('phone_files_ask')">{{ t("mobileAccessAsk") }}</button>
           </template>

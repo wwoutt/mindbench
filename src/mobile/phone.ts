@@ -16,6 +16,7 @@ import { budget, fit, squeeze, summaryRequest, totalTokens, turnStart } from "..
 import type { ApiMessage } from "../lib/direct";
 import { allRecords, firstWithRoom, limits, limitState, noteLimitError, type UseRecord } from "../lib/limits";
 import type { Remote, Step } from "../lib/sync";
+import { explainRemote, mirrorRemote } from "../lib/remote";
 
 export interface PhoneMessage {
   role: "user" | "assistant" | "notice";
@@ -38,8 +39,11 @@ const STORE = "mindbench.phone";
 const KEEP_MS = 25 * 3_600_000;
 
 interface FromComputer {
-  /** The sync folder, as Syncthing put it on the phone. */
+  /** The sync folder, as Syncthing put it on the phone; or, with `url`, the
+   *  phone's private copy of the folder on a WebDAV server (remote.ts). */
   dir: string;
+  url?: string;
+  user?: string;
   /** The computer that wrote the shared file, and when; null before the first time. */
   from: string | null;
   ts: number;
@@ -182,6 +186,7 @@ export function stop(chat: PhoneChat) {
  *  sync folder. Read only: the phone never writes it. `passphrase`: newly typed;
  *  without, the one kept on the phone. Returns how many AIs were added. */
 export async function pullFromComputer(passphrase?: string, addAis = true): Promise<number> {
+  await freshen(true);
   const r = await call<{ settings: Record<string, unknown>; from: string; ts: number }>("share_pull", {
     dir: phone.computer.dir,
     passphrase: passphrase ?? null,
@@ -232,9 +237,27 @@ export interface Opened {
 
 /** The name the phone's turns and busy marks go by on the other devices. */
 const where = () => ({ dir: phone.computer.dir, device: t("mobileDeviceName") });
-export const browseComputer = () => call<Remote[]>("vault_browse", where());
-export const openComputer = (id: string) => call<Opened>("vault_open", { ...where(), id });
-export const searchComputer = (query: string) => call<ComputerHit[]>("vault_search", { ...where(), query });
+export const browseComputer = () => freshen().then(() => call<Remote[]>("vault_browse", where()));
+export const openComputer = (id: string) => freshen().then(() => call<Opened>("vault_open", { ...where(), id }));
+export const searchComputer = (query: string) => freshen().then(() => call<ComputerHit[]>("vault_search", { ...where(), query }));
+
+/** With the sync folder on a WebDAV server: what went wrong in the last mirror round. */
+export const remoteState = reactive({ error: "" });
+let lastMirror = 0;
+
+/** With the sync folder on a WebDAV server: brings the phone's copy in step (at
+ *  most every 3 seconds unless `now`). Offline the phone goes on with its copy. */
+export async function freshen(now = false): Promise<void> {
+  const c = phone.computer;
+  if (!c.url || (!now && Date.now() - lastMirror < 3_000)) return;
+  lastMirror = Date.now();
+  try {
+    await mirrorRemote(c.url, c.user ?? "", false);
+    remoteState.error = "";
+  } catch (e) {
+    remoteState.error = explainRemote(e) ?? String(e);
+  }
+}
 
 /** A computer conversation shown as a chat: its text, with the tools it used as notices. */
 export function chatOf(conv: Remote, steps: Step[]): PhoneChat {
@@ -335,7 +358,10 @@ export async function sendToComputer(conv: Remote, chat: PhoneChat, text: string
     notice(t("syncBusyElsewhere", { device: opened.busy }));
     return false;
   }
-  const mark = (on: boolean) => call("vault_busy", { ...where(), sessionId: conv.sessionId, on }).catch(() => {});
+  const mark = (on: boolean) =>
+    call("vault_busy", { ...where(), sessionId: conv.sessionId, on })
+      .then(() => freshen(true))
+      .catch(() => {});
   await mark(true);
   const beat = setInterval(() => void mark(true), HEARTBEAT_MS);
   const at = chat.messages.length;

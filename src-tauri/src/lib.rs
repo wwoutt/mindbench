@@ -23,6 +23,7 @@ pub mod engine;
 pub mod sessions;
 mod phone;
 mod portable;
+pub mod remote;
 mod claude;
 mod files;
 mod local;
@@ -468,6 +469,11 @@ pub fn run() {
             phone::phone_files_ask,
             apk_update::android_update_check,
             apk_update::android_update_install,
+            remote::remote_dir,
+            remote::remote_password_set,
+            remote::remote_password_has,
+            remote::remote_check,
+            remote::remote_mirror,
             vault::vault_fork_read,
             vault::vault_fork_delete,
             share::share_passphrase_set,

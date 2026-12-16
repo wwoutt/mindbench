@@ -44,6 +44,14 @@ export interface Settings {
   bySize: boolean;
   /** Folder the user syncs between devices (Syncthing, Nextcloud…); "" = off. */
   syncDir: string;
+  /** The sync folder on a WebDAV server instead (remote.ts); "" = a folder as above.
+   *  With one, `syncDir` is the private local copy of it. */
+  syncUrl: string;
+  syncUser: string;
+  /** The folder synced before switching to a server: its files go along once. */
+  syncSeed: string;
+  /** Seconds between sync rounds when it's quiet (pace.ts); fast while active. */
+  syncIdle: number;
   /** This device's name, shown on the other devices. */
   deviceName: string;
   /** Projects from other devices linked to a folder here by hand: project key → folder. */
@@ -77,6 +85,10 @@ const defaults: Settings = {
   paidUse: "yes",
   bySize: true,
   syncDir: "",
+  syncUrl: "",
+  syncUser: "",
+  syncSeed: "",
+  syncIdle: 30,
   deviceName: "",
   projectLinks: {},
   magnitudeUrl: "",

@@ -33,6 +33,11 @@ walkdir = "2"
 # update key, as Tauri's updater does on the desktop (same crates, already in use).
 minisign-verify = "0.3"
 base64 = "0.23"
+# The sync folder on a WebDAV server (remote.rs): reading its PROPFIND answers and
+# building its addresses (all three already come with Tauri).
+quick-xml = "0.42"
+url = "2"
+percent-encoding = "2"
 
 # The phone: https roots of its own (Mozilla's list), see ai.rs `http_client`.
 [target.'cfg(target_os = "android")'.dependencies]

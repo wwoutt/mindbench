@@ -44,7 +44,7 @@ const vaultState = path.join(tmpdir(), `mindbench-dev-sync-${Buffer.from(lumoHom
 let vaultProc = null;
 const vaultWaiting = [];
 async function vaultCall({ dir, device, pass, ...req }) {
-  const root = req.cmd.startsWith("guard_") || req.cmd.startsWith("engine_") ? "" : syncRoot(dir);
+  const root = req.cmd.startsWith("guard_") || req.cmd.startsWith("engine_") || (req.cmd.startsWith("remote_") && !dir) ? "" : syncRoot(dir);
   pass ??= devPass;
   if (!pass && !["choose", "people"].includes(req.cmd)) throw "sync-no-passphrase";
   if (!vaultProc) {
@@ -67,6 +67,7 @@ async function vaultCall({ dir, device, pass, ...req }) {
 // Shared settings (mirrors src-tauri/src/share.rs, but with scrypt and a 12-byte
 // nonce: Node has no Argon2id or XChaCha20. Files from the dev bridge are dev-only.)
 let devPass = null;
+let devRemotePass = "";
 let lastShared = null;
 const shareFile = (root) => path.join(root, "mindbench-settings.enc");
 function devSeal(pass, plain, from, ts) {
@@ -559,6 +560,20 @@ const commands = {
   engine_sessions: ({ cwd }) => vaultCall({ cmd: "engine_sessions", cwd, pass: "-" }),
   engine_session_read: ({ cwd, id }) => vaultCall({ cmd: "engine_session_read", cwd, id, pass: "-" }),
   engine_session_append: ({ cwd, id, lines }) => vaultCall({ cmd: "engine_session_append", cwd, id, lines, pass: "-" }),
+  // The sync folder on a WebDAV server (remote.rs); the password stays in this process.
+  remote_dir: async ({ url }) => {
+    const dir = await vaultCall({ cmd: "remote_dir", url, data: path.join(home, ".local", "share", "mindbench-dev"), pass: "-" });
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  },
+  remote_password_set: ({ password }) => void (devRemotePass = password || ""),
+  remote_password_has: () => !!devRemotePass,
+  remote_check: ({ url, user, password }) => vaultCall({ cmd: "remote_check", url, user, password: password || devRemotePass, pass: "-" }),
+  remote_mirror: async ({ url, user, pushOnly, seed }) => {
+    const root = await vaultCall({ cmd: "remote_dir", url, data: path.join(home, ".local", "share", "mindbench-dev"), pass: "-" });
+    mkdirSync(root, { recursive: true });
+    return vaultCall({ cmd: "remote_mirror", url, user, password: devRemotePass, pushOnly, seed: seed || "", dir: root, pass: "-" });
+  },
   session_delete: ({ cwd, id }) => vaultCall({ cmd: "engine_session_delete", cwd, id, pass: "-" }),
   share_sync: async ({ dir, device, settings, since, force }) => {
     // This person's space (people.rs), from the real Rust code.

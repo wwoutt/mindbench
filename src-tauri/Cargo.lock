@@ -2209,6 +2209,8 @@ dependencies = [
  "keyring",
  "minisign-verify",
  "ndk-context",
+ "percent-encoding",
+ "quick-xml",
  "regex",
  "reqwest",
  "rustls",
@@ -2222,6 +2224,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-process",
  "tauri-plugin-updater",
+ "url",
  "walkdir",
  "webpki-root-certs",
 ]

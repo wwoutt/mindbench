@@ -5,6 +5,8 @@ import { pickFolder } from "../lib/bridge";
 import { lang, t, type Key } from "../lib/i18n";
 import { saveSettings, settings } from "../lib/settings";
 import { deviceName, loadPeople, setPassphrase, sync, syncNow } from "../lib/sync";
+import { connectRemote, explainRemote, forgetRemote, plainHttp } from "../lib/remote";
+import { IDLE_CHOICES } from "../lib/pace";
 
 const ERRORS: Record<string, Key> = {
   "sync-missing": "syncMissing",
@@ -17,7 +19,7 @@ const ERRORS: Record<string, Key> = {
   "sync-gone": "syncGone",
   "sync-not-yours": "peopleNotYours",
 };
-const explain = (code: string) => (ERRORS[code] ? t(ERRORS[code]) : code);
+const explain = (code: string) => (ERRORS[code] ? t(ERRORS[code]) : (explainRemote(code) ?? code));
 const error = computed(() => (sync.error ? explain(sync.error) : ""));
 
 const pass = ref("");
@@ -62,8 +64,33 @@ function changed() {
   void syncNow();
 }
 
+/** A folder kept in step by another app, or a WebDAV server Mindbench talks to itself. */
+const way = ref<"folder" | "server">(settings.syncUrl ? "server" : "folder");
+const server = ref({ url: settings.syncUrl, user: settings.syncUser, password: "" });
+const connecting = ref(false);
+const serverError = ref("");
+
+async function connect() {
+  connecting.value = true;
+  serverError.value = "";
+  try {
+    const url = server.value.url.trim();
+    const dir = await connectRemote(url, server.value.user.trim(), server.value.password);
+    // The folder synced until now goes along once, so nothing is lost.
+    if (settings.syncDir && !settings.syncUrl) settings.syncSeed = settings.syncDir;
+    Object.assign(settings, { syncUrl: url, syncUser: server.value.user.trim(), syncDir: dir });
+    server.value.password = "";
+    changed();
+  } catch (e) {
+    serverError.value = explain(String(e));
+  } finally {
+    connecting.value = false;
+  }
+}
+
 function stop() {
-  settings.syncDir = "";
+  if (settings.syncUrl) void forgetRemote();
+  Object.assign(settings, { syncDir: "", syncUrl: "", syncUser: "", syncSeed: "" });
   saveSettings();
   sync.last = null;
   sync.error = "";
@@ -81,13 +108,42 @@ onMounted(() => {
   <div id="sync" class="card">
     <h2>{{ t("syncTitle") }}</h2>
     <p class="hint">{{ t("syncIntro") }}</p>
-    <label class="field">
+    <div class="row sync-way" role="radiogroup" :aria-label="t('syncWay')">
+      <label class="check"><input v-model="way" type="radio" value="folder" :disabled="!!settings.syncUrl" /> <span>{{ t("syncWayFolder") }}</span></label>
+      <label class="check"><input v-model="way" type="radio" value="server" /> <span>{{ t("syncWayServer") }}</span></label>
+    </div>
+    <label v-if="way === 'folder'" class="field">
       <span>{{ t("syncFolder") }}</span>
       <div class="row">
         <input v-model.lazy="settings.syncDir" :placeholder="t('syncFolderPlaceholder')" @change="changed" />
         <button class="btn" @click="choose">{{ t("syncChoose") }}</button>
       </div>
     </label>
+    <p v-if="way === 'server' && settings.syncDir && !settings.syncUrl" class="hint">{{ t("remoteFromFolder") }}</p>
+    <template v-if="way === 'server' && !settings.syncUrl">
+      <p class="hint">{{ t("remoteIntro") }}</p>
+      <form class="share-form" @submit.prevent="connect">
+        <label class="field">
+          <span>{{ t("remoteUrl") }}</span>
+          <input v-model.trim="server.url" type="url" required autocomplete="off" spellcheck="false" placeholder="https://cloud.example/remote.php/dav/files/me/Mindbench/" />
+        </label>
+        <p v-if="plainHttp(server.url)" class="warning small">{{ t("remoteHttpWarn") }}</p>
+        <label class="field">
+          <span>{{ t("remoteUser") }}</span>
+          <input v-model.trim="server.user" autocomplete="username" spellcheck="false" />
+        </label>
+        <label class="field">
+          <span>{{ t("remotePassword") }}</span>
+          <input v-model="server.password" type="password" autocomplete="current-password" />
+        </label>
+        <p class="hint">{{ t("remotePasswordHint") }}</p>
+        <p v-if="serverError" class="bad small">{{ serverError }}</p>
+        <div class="row">
+          <button class="btn primary" type="submit" :disabled="connecting || !server.url">{{ connecting ? t("checking") : t("remoteConnect") }}</button>
+        </div>
+      </form>
+    </template>
+    <p v-if="settings.syncUrl" class="ok small">✓ {{ t("remoteConnected", { url: settings.syncUrl }) }}</p>
     <label class="field">
       <span>{{ t("syncDevice") }}</span>
       <input v-model.lazy="settings.deviceName" @change="changed" />
@@ -101,7 +157,14 @@ onMounted(() => {
           <button class="btn" :disabled="sync.busy" @click="syncNow">{{ sync.busy ? t("checking") : t("syncNow") }}</button>
           <button class="link-btn small" @click="stop">{{ t("syncStop") }}</button>
         </div>
-        <p class="hint">{{ t("syncFastTip") }}</p>
+        <label class="field">
+          <span>{{ t("syncIdle") }}</span>
+          <select v-model.number="settings.syncIdle" @change="saveSettings">
+            <option v-for="sec in IDLE_CHOICES" :key="sec" :value="sec">{{ sec < 60 ? t("syncIdleSec", { n: sec }) : t("syncIdleMin", { n: sec / 60 }) }}</option>
+          </select>
+        </label>
+        <p class="hint">{{ t("syncIdleHint") }}</p>
+        <p v-if="!settings.syncUrl" class="hint">{{ t("syncFastTip") }}</p>
       </template>
 
       <h3 class="share-head">{{ t("shareTitle") }}</h3>
