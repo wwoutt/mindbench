@@ -3,7 +3,10 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
-## 0.8.0
+## 0.8.1
+
+0.8.0 was not released; 0.8.1 has everything in it, plus one fix to the new WebDAV
+sync (a file rewritten with the same size right after a sync round could stay behind).
 
 - Smarter syncing: every 2 seconds while you are at it, then as often as you choose
   when it's quiet (Settings › Other devices: 10 seconds to 5 minutes, 30 seconds by
