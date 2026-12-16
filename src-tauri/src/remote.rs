@@ -350,6 +350,32 @@ struct Known {
     local: Local,
     /// The server's tag after the last round; None: not on the server.
     remote: Option<String>,
+    /// The content's hash, kept while the change time is too recent to tell two
+    /// writes apart (see `RACY_NS`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hash: Option<String>,
+}
+
+/// A file's change time only moves in steps of a few milliseconds, so a file
+/// rewritten with the same size right after it was looked at would seem
+/// unchanged. For a file changed this recently the content's hash is kept too,
+/// and compared, until its time is old enough to go by (as git does).
+const RACY_NS: i128 = 2_000_000_000;
+
+fn now_ns() -> i128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i128).unwrap_or(0)
+}
+
+fn content_hash(p: &Path) -> Option<String> {
+    use blake2::{Blake2s256, Digest};
+    let h = Blake2s256::digest(std::fs::read(p).ok()?);
+    Some(h.iter().take(16).map(|b| format!("{b:02x}")).collect())
+}
+
+/// What is known of a file after a round.
+fn known(root: &Path, path: &str, local: Local, remote: Option<String>) -> Known {
+    let hash = if local.mtime > now_ns() - RACY_NS { content_hash(&root.join(path)) } else { None };
+    Known { local, remote, hash }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -502,7 +528,7 @@ pub async fn mirror<S: Store>(store: &S, url: &str, root: &Path, push_only: bool
             ensure_dirs(store, path, &mut have).await?;
             let data = std::fs::read(root.join(path)).map_err(|e| e.to_string())?;
             let e = store.put(path, data).await?;
-            st.files.insert(path.clone(), Known { local: *l, remote: e.map(|e| e.tag) });
+            st.files.insert(path.clone(), known(root, path, *l, e.map(|e| e.tag)));
             out.up += 1;
             changed = true;
         }
@@ -536,7 +562,7 @@ pub async fn mirror<S: Store>(store: &S, url: &str, root: &Path, push_only: bool
         }
         let (r, l, k) = (remote.get(&path), local.get(&path).copied(), st.files.get(&path).cloned());
         let local_changed = match (&l, &k) {
-            (Some(l), Some(k)) => *l != k.local,
+            (Some(l), Some(k)) => *l != k.local || k.hash.as_ref().is_some_and(|h| content_hash(&root.join(&path)).as_ref() != Some(h)),
             (None, None) => false,
             _ => true,
         };
@@ -590,19 +616,19 @@ pub async fn mirror<S: Store>(store: &S, url: &str, root: &Path, push_only: bool
                 st.files.remove(&path);
             }
             Do::Same => {
-                st.files.insert(path, Known { local: l.unwrap(), remote: r.map(|r| r.tag.clone()) });
+                st.files.insert(path.clone(), known(root, &path, l.unwrap(), r.map(|r| r.tag.clone())));
             }
             Do::Up => {
                 ensure_dirs(store, &path, &mut have).await?;
                 let data = std::fs::read(root.join(&path)).map_err(|e| e.to_string())?;
                 let e = store.put(&path, data).await?;
-                st.files.insert(path, Known { local: l.unwrap(), remote: e.map(|e| e.tag) });
+                st.files.insert(path.clone(), known(root, &path, l.unwrap(), e.map(|e| e.tag)));
                 out.up += 1;
             }
             Do::Down => {
                 let data = store.get(&path).await?;
                 let m = write_local(root, &path, &data)?;
-                st.files.insert(path, Known { local: m, remote: r.map(|r| r.tag.clone()) });
+                st.files.insert(path.clone(), known(root, &path, m, r.map(|r| r.tag.clone())));
                 out.down += 1;
             }
             Do::DeleteHere => {
@@ -617,6 +643,13 @@ pub async fn mirror<S: Store>(store: &S, url: &str, root: &Path, push_only: bool
                 st.files.remove(&path);
                 out.deleted_there += 1;
             }
+        }
+    }
+    // Times old enough now: the hashes aren't needed any more.
+    let settled = now_ns() - RACY_NS;
+    for k in st.files.values_mut() {
+        if k.hash.is_some() && k.local.mtime <= settled {
+            k.hash = None;
         }
     }
     save_state(root, &st)?;
@@ -840,6 +873,24 @@ pub mod tests {
         run(mirror(&server, URL, &b, false)).unwrap();
         run(mirror(&server, URL, &a, false)).unwrap();
         assert_eq!(std::fs::read_to_string(a.join("mindbench-vault.json")).unwrap(), "from b, later");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn sees_a_file_rewritten_with_the_same_size_and_time() {
+        // Rewritten right after a round, within one step of the change time: the
+        // size and time are the same, the content isn't.
+        let base = tmp("racy");
+        let server = DirStore(base.join("server"));
+        let a = base.join("a");
+        put(&a, "mindbench-settings.enc", "AAAA");
+        run(mirror(&server, URL, &a, false)).unwrap();
+        let p = a.join("mindbench-settings.enc");
+        let before = std::fs::metadata(&p).unwrap().modified().unwrap();
+        std::fs::write(&p, "BBBB").unwrap();
+        std::fs::File::options().write(true).open(&p).unwrap().set_modified(before).unwrap();
+        assert_eq!(run(mirror(&server, URL, &a, false)).unwrap().up, 1);
+        assert_eq!(std::fs::read_to_string(server.0.join("mindbench-settings.enc")).unwrap(), "BBBB");
         std::fs::remove_dir_all(&base).ok();
     }
 
