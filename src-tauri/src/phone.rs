@@ -93,10 +93,23 @@ pub(crate) mod android {
         let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
         let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
         let out = f(&mut env, &activity);
+        // Say which Java exception it was, not only that there was one.
+        let mut thrown = None;
         if env.exception_check().unwrap_or(false) {
+            if let Ok(ex) = env.exception_occurred() {
+                let _ = env.exception_clear();
+                thrown = env
+                    .call_method(&ex, "toString", "()Ljava/lang/String;", &[])
+                    .and_then(|v| v.l())
+                    .and_then(|s| env.get_string(&jni::objects::JString::from(s)).map(String::from))
+                    .ok();
+            }
             let _ = env.exception_clear();
         }
-        out.map_err(|e| e.to_string())
+        out.map_err(|e| match thrown {
+            Some(t) => format!("{e}: {t}"),
+            None => e.to_string(),
+        })
     }
 
     pub fn has_all_files() -> Result<bool, String> {

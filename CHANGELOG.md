@@ -3,6 +3,14 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
+## Unreleased
+
+- Fixed: the phone app couldn't update itself ("Java exception was thrown"): the
+  release build left out a piece of Android it needs to hand the download to the
+  installer. **Once more:** install this version by hand (download the APK from the
+  release and open it; your chats and keys stay); from here on it updates itself.
+  Errors from Android on the phone now say what went wrong.
+
 ## 0.8.1
 
 0.8.0 was not released; 0.8.1 has everything in it, plus one fix to the new WebDAV

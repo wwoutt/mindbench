@@ -163,6 +163,10 @@ jobs:
           version=$(node -p "require('./package.json').version")
           name="Mindbench_${version}_android-arm64.apk"
           cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "$name"
+          # Java methods called only from Rust (JNI) must survive R8 (proguard-rules.pro).
+          for m in getUriForFile; do
+            unzip -p "$name" 'classes*.dex' | grep -aq "$m" || { echo "::error::$m was stripped from the APK"; exit 1; }
+          done
           rm -f "$MINDBENCH_ANDROID_KEYSTORE"
           npx tauri signer sign "$name"
           gh release upload "$GITHUB_REF_NAME" "$name" "$name.sig" --clobber
