@@ -3,7 +3,7 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
-## Unreleased
+## 0.8.0
 
 - Smarter syncing: every 2 seconds while you are at it, then as often as you choose
   when it's quiet (Settings › Other devices: 10 seconds to 5 minutes, 30 seconds by
