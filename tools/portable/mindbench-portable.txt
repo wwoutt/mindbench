@@ -13,8 +13,10 @@ whole folder can live on a USB stick or anywhere else, without installing.
   the Windows Credential Manager of each computer, so a lost stick gives away no
   keys. On another computer, enter your sync passphrase in Settings and the keys
   come over through your sync folder; or enter them again.
-- Updates: Mindbench tells you when there is a new version. Get the new zip and
-  replace mindbench.exe; leave the folder "data" where it is.
+- Updates: Mindbench tells you when there is a new version and updates itself in
+  this folder: it replaces mindbench.exe (the old one is kept as mindbench.exe.old
+  until it has quit) and leaves the folder "data" alone. On a stick it may not
+  write to, get the new zip and replace mindbench.exe yourself.
 - To stop being portable: delete this file. Mindbench then uses your Windows
   profile, like the installed version.
 

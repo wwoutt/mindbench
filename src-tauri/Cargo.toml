@@ -33,6 +33,9 @@ walkdir = "2"
 # update key, as Tauri's updater does on the desktop (same crates, already in use).
 minisign-verify = "0.3"
 base64 = "0.23"
+# The portable Windows version's updates (portable_update.rs): taking mindbench.exe
+# out of the release zip (the crate Tauri's updater uses on Windows; MIT).
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # The sync folder on a WebDAV server (remote.rs): reading its PROPFIND answers and
 # building its addresses (all three already come with Tauri).
 quick-xml = "0.42"

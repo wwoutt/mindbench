@@ -50,13 +50,20 @@ pub(crate) const KEY_PROVIDERS: [&str; 6] = ["anthropic", "openai", "openrouter"
 /// "http://nas:10100", "https://ai.example.org/" or one with /inference/v1 already
 /// all become the OpenAI-compatible base: "<address>/inference/v1".
 pub(crate) fn magnitude_base(url: &str) -> Result<String, String> {
-    let u = url.trim().trim_end_matches('/');
+    // Pasted from a sentence, an address can end in a full stop; and a host name
+    // with a dot at the end ("example.org.") gets a 404 from Cloudflare and others.
+    let u = url.trim().trim_end_matches(['.', ',', ';']).trim_end_matches('/');
     let u = u.strip_suffix("/inference/v1").unwrap_or(u).trim_end_matches('/');
-    let rest = u.strip_prefix("https://").or_else(|| u.strip_prefix("http://")).ok_or("magnitude-bad-url")?;
+    let (scheme, rest) = u.split_once("://").filter(|(s, _)| matches!(*s, "https" | "http")).ok_or("magnitude-bad-url")?;
     if rest.is_empty() || rest.contains(|c: char| c.is_whitespace() || matches!(c, '?' | '#' | '@')) {
         return Err("magnitude-bad-url".into());
     }
-    Ok(format!("{u}/inference/v1"))
+    let (host, after) = rest.find([':', '/']).map_or((rest, ""), |i| rest.split_at(i));
+    let host = host.trim_end_matches('.');
+    if host.is_empty() {
+        return Err("magnitude-bad-url".into());
+    }
+    Ok(format!("{scheme}://{host}{after}/inference/v1"))
 }
 
 /// Makes sure Lumo Code knows `provider` when it is one Mindbench adds itself.
@@ -385,22 +392,50 @@ pub async fn ai_set_key(provider: String, key: String, lumo: Option<String>) -> 
 
 /// `lumo login`: Lumo Code opens the browser to sign in to Proton and returns when done.
 #[tauri::command]
-pub async fn lumo_login(lumo: Option<String>) -> Result<(), String> {
+pub async fn lumo_login(app: tauri::AppHandle, lumo: Option<String>) -> Result<(), String> {
+    use std::io::{BufRead, BufReader, Read};
+    use tauri_plugin_opener::OpenerExt;
     tauri::async_runtime::spawn_blocking(move || {
-        let out = crate::lumo_command(lumo.as_deref())?
-            .arg("login")
+        // Lumo Code prints the sign-in link and Mindbench opens it, the way it opens
+        // other links. Lumo Code opening the browser itself hung in the AppImage.
+        let mut child = crate::lumo_command(lumo.as_deref())?
+            .args(["login", "--no-browser"])
             .stdin(Stdio::null())
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|e| e.to_string())?;
-        if out.status.success() {
+        let mut stderr = child.stderr.take().expect("piped");
+        let errs = std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = stderr.read_to_string(&mut s);
+            s
+        });
+        let mut opened = false;
+        for line in BufReader::new(child.stdout.take().expect("piped")).lines().map_while(Result::ok) {
+            if let Some(url) = sign_in_link(&line).filter(|_| !opened) {
+                opened = true;
+                app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())?;
+            }
+        }
+        let status = child.wait().map_err(|e| e.to_string())?;
+        let err = errs.join().unwrap_or_default();
+        if status.success() {
             Ok(())
         } else {
-            let err = String::from_utf8_lossy(&out.stderr);
             Err(err.trim().trim_start_matches("Error: ").to_string())
         }
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The first https link in a line of `lumo login --no-browser`.
+fn sign_in_link(line: &str) -> Option<&str> {
+    let start = line.find("https://")?;
+    let url = line[start..].split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>')).next()?;
+    let url = url.trim_end_matches(['.', ',', ')', ']']);
+    (url.len() > "https://".len()).then_some(url)
 }
 
 #[cfg(test)]
@@ -490,11 +525,22 @@ mod tests {
     }
 
     #[test]
+    fn finds_the_sign_in_link() {
+        assert_eq!(sign_in_link("Open https://account.proton.me/lumo?x=1 to sign in."), Some("https://account.proton.me/lumo?x=1"));
+        assert_eq!(sign_in_link("  <https://a.example/b>"), Some("https://a.example/b"));
+        assert_eq!(sign_in_link("Waiting for you to sign in…"), None);
+        assert_eq!(sign_in_link("http://insecure.example"), None);
+    }
+
+    #[test]
     fn magnitude_addresses() {
         for (given, base) in [
             ("http://192.168.1.10:10100", "http://192.168.1.10:10100/inference/v1"),
             (" https://ai.example.org/ ", "https://ai.example.org/inference/v1"),
             ("https://ai.example.org/inference/v1/", "https://ai.example.org/inference/v1"),
+            ("https://ai.example.org.", "https://ai.example.org/inference/v1"),
+            ("https://ai.example.org./", "https://ai.example.org/inference/v1"),
+            ("http://nas.:10100/", "http://nas:10100/inference/v1"),
         ] {
             assert_eq!(magnitude_base(given).unwrap(), base);
         }

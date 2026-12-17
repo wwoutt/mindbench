@@ -3,11 +3,13 @@
 //
 // Updates from GitHub Releases through Tauri's updater: it reads latest.json of
 // the newest release, checks the download's signature against the public key in
-// tauri.conf.json, installs it and restarts the app.
+// tauri.conf.json, installs it and restarts the app. The portable Windows version
+// replaces its own mindbench.exe instead (portable_update.rs), with the same check.
 
 import { reactive } from "vue";
 import type { Update } from "@tauri-apps/plugin-updater";
 import { call, inTauri, openExternal } from "./bridge";
+import { t } from "./i18n";
 import { settings } from "./settings";
 
 export const RELEASES_URL = "https://github.com/wwoutt/mindbench/releases";
@@ -25,7 +27,8 @@ export const updates = reactive({
   checkedAt: 0,
   /** "upToDate" after a check that found nothing. */
   upToDate: false,
-  /** The portable Windows version (portable.rs): updates are a new zip, not installed. */
+  /** The portable Windows version (portable.rs): it replaces its own program
+   *  instead of installing one (portable_update.rs). */
   portable: false,
 });
 
@@ -59,8 +62,7 @@ export async function checkForUpdates(): Promise<void> {
 /** Downloads and installs the update, then restarts Mindbench. Running agents are
  * stopped by the restart; their sessions stay saved by Lumo Code. */
 export async function installUpdate(): Promise<void> {
-  // Installing would put a second, installed copy next to the portable one.
-  if (updates.portable) return openExternal(`${RELEASES_URL}/latest`);
+  if (updates.portable) return installPortable();
   if (!pending || updates.installing) return;
   updates.installing = true;
   updates.error = "";
@@ -83,6 +85,36 @@ export async function installUpdate(): Promise<void> {
     updates.progress = null;
   }
 }
+
+/** The portable version: the new mindbench.exe in place of this one (installing
+ *  would put a second, installed copy next to it); then it starts and this quits. */
+async function installPortable(): Promise<void> {
+  if (!updates.available || updates.installing) return;
+  updates.installing = true;
+  updates.error = "";
+  updates.progress = 0;
+  const { listen } = await import("@tauri-apps/api/event");
+  const stop = await listen<{ done: number; total: number }>("portable-update-progress", (e) => {
+    updates.progress = e.payload.total ? Math.min(1, e.payload.done / e.payload.total) : null;
+  });
+  try {
+    await call("portable_update_install", { version: updates.available.version });
+  } catch (e) {
+    const code = String(e);
+    updates.error = code.startsWith("update-no-write")
+      ? t("updatePortableNoWrite")
+      : code === "update-bad-signature" || code === "update-bad-zip"
+        ? t("apkBadSignature")
+        : code;
+    updates.installing = false;
+    updates.progress = null;
+  } finally {
+    stop();
+  }
+}
+
+/** By hand, when updating itself didn't work (a folder it may not write in). */
+export const downloadPortable = () => openExternal(`${RELEASES_URL}/latest`);
 
 /** Checks shortly after start and every 6 hours, unless switched off. */
 export function startUpdateChecks(): void {

@@ -3,6 +3,32 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
+## Unreleased
+
+- Phone: everything you set up is now under **⚙ Settings** (top right): AIs, syncing
+  with your computer and the version, each saying what is set up now. A new phone
+  offers to take everything over from your computer straight away, and the WebDAV
+  server comes first there, as it needs no other app.
+- Phone: chats you start on the phone now go to your computer too (once linked), as
+  chats there, and what you add on the computer comes back to the phone. Deleting
+  one deletes it on both.
+- See how sync is doing: "Synced 12 s ago", or "Server can't be reached since 10:42",
+  on the computer (Settings › Other devices, and ⚠ at ⇄ in the sidebar) and on the
+  phone (⚙ Settings › Sync with your computer).
+- Phone: Android's back button goes one screen back instead of closing the app.
+- A WebDAV address without the folder in it (for example the NAS itself instead of
+  …/mindbench/) now says to check the folder's address instead of "error 500".
+- Fixed: a sync folder typed as `~/…` now means your home folder.
+- Fixed: an address ending in a dot (`https://ai.example.org.`), for Magnitude or a
+  WebDAV server, no longer gives a 404.
+- The portable Windows version now updates itself too: **Update and restart**
+  replaces `mindbench.exe` in its own folder (only with a download signed by
+  Mindbench) and keeps the `data` folder. The first time, from 0.8.2 or older,
+  replace `mindbench.exe` by hand once more.
+- Fixed: **Sign in with another account** (Proton) could hang in the AppImage. Mindbench
+  now opens the sign-in page itself, and programs it starts no longer get the
+  AppImage's own libraries.
+
 ## 0.8.2
 
 - Fixed: the phone app couldn't update itself ("Java exception was thrown"): the

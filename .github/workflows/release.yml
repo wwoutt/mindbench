@@ -94,12 +94,16 @@ jobs:
           args: ${{ matrix.args }}
 
       # The portable Windows version (src-tauri/src/portable.rs): the same
-      # mindbench.exe in a zip with the file that makes it portable.
+      # mindbench.exe in a zip with the file that makes it portable. The zip is
+      # signed with the update key: the portable version updates itself from it
+      # (src-tauri/src/portable_update.rs) and takes only a zip with that signature.
       - name: Portable zip (Windows)
         if: startsWith(matrix.platform, 'windows')
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           $version = (Get-Content package.json | ConvertFrom-Json).version
           $name = "Mindbench_${version}_x64-portable.zip"
@@ -108,8 +112,12 @@ jobs:
           Copy-Item tools/portable/mindbench-portable.txt $dir
           Copy-Item LICENSE "$dir/LICENSE.txt"
           Compress-Archive -Path "portable/Mindbench" -DestinationPath $name
+          npx tauri signer sign $name
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$name.sig")) { throw "signing the portable zip failed" }
           gh api -X POST "https://uploads.github.com/repos/${{ github.repository }}/releases/${{ steps.tauri.outputs.releaseId }}/assets?name=$name" `
             -H "Content-Type: application/zip" --input $name
+          gh api -X POST "https://uploads.github.com/repos/${{ github.repository }}/releases/${{ steps.tauri.outputs.releaseId }}/assets?name=$name.sig" `
+            -H "Content-Type: application/octet-stream" --input "$name.sig"
 
   # The phone app, after the desktop builds have made the draft release.
   android:

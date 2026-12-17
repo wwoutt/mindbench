@@ -1431,6 +1431,51 @@ impl Vault {
         })
     }
 
+    /// A conversation begun on the phone, with its turns so far: its first segment,
+    /// written as a chat of the own engine (project "chat"), so the computer puts it
+    /// with its chats and can go on with it. Later turns go in with `append`.
+    /// Returns the conversation's id; one that is already there is left as it is.
+    pub fn start(&self, pass: &dyn Fn() -> Result<String, String>, sid: &str, said: &[Said]) -> Result<String, String> {
+        if sid.is_empty() || sid.len() > 64 || !sid.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+            return Err("bad-path".into());
+        }
+        if read_vault(&self.root)?.is_none() {
+            return Err("sync-no-vault".into());
+        }
+        let key = self.key(pass)?;
+        let args = TickArgs::default();
+        let round = Round { v: self, key: &key, args: &args, convs_dir: self.root.join(CONVS) };
+        let cid = conv_id(&key, sid);
+        with_state(&self.state_dir, &key, |st| {
+            round.pull(st, &mut Tick::default())?;
+            match st.convs.get(&cid) {
+                Some(c) if c.deleted => return Err("sync-gone".to_string()),
+                Some(c) if !c.segs.is_empty() => return Ok(cid.clone()),
+                _ => {}
+            }
+            let now = now_ms();
+            let ai = said.iter().find(|s| s.kind == "assistant");
+            let first = serde_json::json!({ "kind": "session", "ts": now, "body": {
+                "cwd": "", "session_id": sid, "engine": "mindbench",
+                "provider": ai.map_or("", |a| a.provider.as_str()), "model": ai.map_or("", |a| a.model.as_str()),
+            }});
+            let mut data = serde_json::to_vec(&first).map_err(|e| e.to_string())?;
+            data.push(b'\n');
+            let turns = lines_after(&data, said, &self.me, now)?;
+            data.extend(turns);
+            let meta = Meta { sid: sid.into(), file: format!("{now}_{sid}.jsonl"), cwd: String::new(), project: "chat".into(), name: "Chat".into() };
+            let head = SegHead { parent: None, start: 0, ts: now, dev: self.me.clone(), meta: Some(meta.clone()), trivial: false };
+            let id = round.write_seg(&cid, &head, &data)?;
+            let conv = st.convs.entry(cid.clone()).or_default();
+            conv.meta = Some(meta);
+            conv.title = title_of(&data);
+            conv.note_name(&data, now);
+            conv.segs.insert(id, Seg { parent: None, start: 0, len: data.len() as u64, ts: now, dev: self.me.clone(), trivial: false });
+            st.dirty = true;
+            Ok(cid.clone())
+        })?
+    }
+
     /// Runs `f` on a conversation's newest branch (its last segment and its bytes),
     /// after reading what's new in the sync folder. Writes nothing of this device's
     /// own: the phone has no session files.
@@ -1522,6 +1567,11 @@ pub async fn vault_delete(app: tauri::AppHandle, dir: String, device: String, se
 #[tauri::command]
 pub async fn vault_busy(app: tauri::AppHandle, dir: String, device: String, session_id: String, on: bool) -> Result<(), String> {
     blocking(move || vault(&app, &dir, &device)?.busy(&crate::share::passphrase, &session_id, on)).await
+}
+
+#[tauri::command]
+pub async fn vault_start(app: tauri::AppHandle, dir: String, device: String, session_id: String, said: Vec<Said>) -> Result<String, String> {
+    blocking(move || vault(&app, &dir, &device)?.start(&crate::share::passphrase, &session_id, &said)).await
 }
 
 #[tauri::command]
@@ -1989,6 +2039,48 @@ mod tests {
         assert_eq!(phone.append(&pass, &id, &said[..1]).unwrap_err(), "sync-busy:laptop");
         a.v.busy(&pass, sid, false).unwrap();
         assert!(phone.append(&pass, &id, &said[..1]).is_ok());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_conversation_begun_on_the_phone_lands_in_the_computers_chats() {
+        let base = temp("phonestart");
+        std::fs::create_dir_all(base.join("sync")).unwrap();
+        let a = Dev::new(&base, "laptop");
+        a.tick(&[]); // makes the vault
+        let phone = Vault { root: base.join("sync"), sessions: base.join("none"), state_dir: base.join("phone"), me: "Telefoon".into() };
+        let said = [
+            Said { kind: "user".into(), text: "Wat eten we?".into(), ..Said::default() },
+            Said { kind: "assistant".into(), text: "Pasta.".into(), provider: "groq".into(), model: "m".into(), ..Said::default() },
+        ];
+        let sid = "0123456789abcdef";
+        let id = phone.start(&pass, sid, &said).unwrap();
+        assert_eq!(phone.start(&pass, sid, &said[..1]).unwrap(), id, "a second start leaves it as it is");
+        assert_eq!(phone.open(&pass, &id).unwrap().steps.len(), 2);
+        assert_eq!(phone.start(&pass, "../x", &said).unwrap_err(), "bad-path");
+
+        // The laptop puts it with its chats, as a conversation of the own engine.
+        let chat = base.join("laptop").join("chat");
+        std::fs::create_dir_all(&chat).unwrap();
+        let args = TickArgs { chat: Some(chat.to_string_lossy().into()), ..TickArgs::default() };
+        let t = a.v.tick(&pass, &args).unwrap();
+        assert_eq!(t.changed, vec![Changed { sid: sid.into(), cwd: chat.to_string_lossy().into() }]);
+        let dir = a.v.sessions.join(lumo_dir_name(&chat.to_string_lossy()));
+        let file = std::fs::read_dir(&dir).unwrap().flatten().next().unwrap().path();
+        assert!(file.file_name().unwrap().to_string_lossy().ends_with(&format!("_{sid}.jsonl")));
+        let text = std::fs::read_to_string(&file).unwrap();
+        let first: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!((first["body"]["engine"].as_str(), first["body"]["session_id"].as_str()), (Some("mindbench"), Some(sid)));
+        assert!(text.contains("Pasta."));
+
+        // Going on there comes back to the phone, and the other way round.
+        let mut f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+        f.write_all(b"{\"kind\":\"user\",\"body\":{\"text\":\"En toe?\"}}\n").unwrap();
+        assert_eq!(a.v.tick(&pass, &args).unwrap().pushed, 1);
+        assert_eq!(phone.open(&pass, &id).unwrap().steps.len(), 3);
+        phone.append(&pass, &id, &said[1..]).unwrap();
+        a.v.tick(&pass, &args).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 5);
         std::fs::remove_dir_all(&base).unwrap();
     }
 

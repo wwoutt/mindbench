@@ -127,7 +127,7 @@ refused.
    | Debian, Ubuntu, Mint | `Mindbench_x.y.z_amd64.deb` | yes |
    | Fedora, openSUSE | `Mindbench-x.y.z-1.x86_64.rpm` | yes |
    | Windows | `Mindbench_x.y.z_x64-setup.exe` or `.msi` | yes |
-   | Windows, portable (no installing; a folder or USB stick) | `Mindbench_x.y.z_x64-portable.zip` | tells you; you replace `mindbench.exe` |
+   | Windows, portable (no installing; a folder or USB stick) | `Mindbench_x.y.z_x64-portable.zip` | yes, in its own folder |
    | macOS | `Mindbench_x.y.z_universal.dmg` | yes |
 
    For the AppImage: make it executable (`chmod +x Mindbench_*.AppImage`) and start
@@ -141,7 +141,8 @@ refused.
    computer's Credential Manager, so a lost stick gives away no keys. On another
    computer, enter your [sync passphrase](#sharing-settings-and-keys) and the keys
    come over, or enter them again. Lumo Code's own sign-in also stays per computer.
-   Delete `mindbench-portable.txt` to use the Windows profile again.
+   Delete `mindbench-portable.txt` to use the Windows profile again. Updates replace
+   `mindbench.exe` in that folder and leave `data` alone (see [Updates](#updates)).
 
    The Windows and macOS builds are made by GitHub Actions but haven't been tried on
    those systems yet. Reports are welcome.
@@ -677,7 +678,8 @@ What the sync folder can't separate:
   settings (sync folder path, AIs, project paths) and files made in chats without a
   project; keys and conversations are not in it.
 
-The phone app keeps its chats in its private folder, per Android user.
+The phone app keeps its chats in its private folder, per Android user; linked to your
+computer, they also go into the sync folder, encrypted like the computer's.
 
 ### For contributors: keeping secrets out of the repository
 
@@ -748,6 +750,15 @@ restart** downloads it, checks its signature against the public key in
 with the matching private key is refused. Running replies stop on restart; your
 conversations stay saved.
 
+**The portable Windows version** updates itself the same way, but in its own folder
+instead of installing (that would put a second Mindbench next to it): it downloads
+the release's portable zip, refuses it unless it is signed with the same key, takes
+the new `mindbench.exe` out of it, renames the running one to `mindbench.exe.old`
+(Windows allows that), puts the new one in its place and starts it. The new one
+removes the `.old` file once the old one has quit. The `data` folder stays as it is.
+Where Mindbench may not write in its folder (a read-only stick), it says so and
+offers the zip to replace `mindbench.exe` by hand (`src-tauri/src/portable_update.rs`).
+
 **The phone app** updates itself from the same releases, without an app store or a
 cable. Shortly after start (and at most every 6 hours) it looks for a newer release
 with a phone app in it; a card on the chats screen offers **Download and install**,
@@ -793,17 +804,21 @@ it call a tool, so permission prompts and diffs can be seen.
 ### The phone app (Android)
 
 Lumo Code doesn't run on a phone, so the Android app is a chat app of its own that
-talks to the free AIs directly: Groq, Google Gemini and OpenRouter. Under **AIs** you
+talks to the free AIs directly: Groq, Google Gemini and OpenRouter. Everything you set
+up is under **⚙ Settings** (top right on the chats screen): **AIs**, **Sync with your
+computer** and the version, each with a line saying what is set up now. Under **AIs** you
 add them in the order you want, each with its own free key (checked before it is
 kept). A chat goes to the first AI with room left; when one runs out or its key
 doesn't work, the phone goes on with the next, as on the computer, and counts what
 it used against the free limits. Chats and keys stay on the phone.
 
-**From your computer:** instead of typing keys on the phone, take them over (with the
-computer's AIs that the phone can use) from the shared settings file. Share the sync
-folder with the phone through [Syncthing-Fork](https://github.com/Catfriend1/syncthing-android),
-allow Mindbench "All files access" when it asks (Android allows using that folder
-only so), and enter the computer's sync passphrase once. The phone only reads
+**Sync with your computer:** instead of typing keys on the phone, take them over (with
+the computer's AIs that the phone can use) from the shared settings file. On a new
+phone the chats screen offers this straight away. Choose **WebDAV server** and enter the
+same address, user and password as on the computer (no other app needed), or share the
+sync folder with the phone through [Syncthing-Fork](https://github.com/Catfriend1/syncthing-android)
+and allow Mindbench "All files access" when it asks (Android allows using that folder
+only so). Then enter the computer's sync passphrase once. The phone only reads
 `mindbench-settings.enc`; it never writes it. Keys changed on the computer come
 along when you open the app.
 
@@ -820,7 +835,24 @@ its next turn). On the phone the AI reads and changes no files and runs nothing:
 gets the conversation's text without tool calls and their output, all of it when it
 fits the AI's request, else a summary of the earlier part (made once and kept on
 the phone) and the rest. While a turn runs on one device, the others wait (a
-notice says where it runs). The phone's own chats stay on the phone. It is the
+notice says where it runs).
+
+**The phone's own chats on the computer:** once linked, a chat you start on the phone
+goes into the sync folder too after each answer, encrypted, as a chat of Mindbench's
+own engine. Your computer puts it with its chats (no project), so you can read it
+and go on there; what you add on the computer shows up in the phone's chat. Delete it
+on either side and it is gone on both; deleted on the computer, the phone keeps its
+copy and stops sharing it. Without a link, chats stay on the phone.
+
+**How sync is doing:** on the computer, **Settings > Other devices** says "Synced 12 s
+ago", or what is wrong and since when ("Server can't be reached since 10:42"); the
+⇄ link in the sidebar shows ⚠ while it goes wrong. On the phone, the same line is
+under **⚙ Settings > Sync with your computer**.
+
+**Back button:** Android's back button goes one screen back, as the ‹ buttons do; on
+the chats screen it puts the app away.
+
+It is the
 same project: `src/main.ts` shows `src/MobileApp.vue` on Android (or with `?mobile` in
 a browser), and the Rust side leaves out what only works on a computer (running Lumo
 Code, the system keyring, self-update). On the phone, secrets are kept in a file in
@@ -896,6 +928,7 @@ repository, like the update key. Releases need both keys: see
 | `src/MobileApp.vue` | The phone app's screens (Android): chats, one chat, the AIs |
 | `src/mobile/phone.ts` | The phone's AIs, chats and use; sending a chat, moving on to the next AI; going on in the computer's conversations |
 | `src-tauri/src/portable.rs` | The portable Windows version: its data folder next to `mindbench.exe` |
+| `src-tauri/src/portable_update.rs` | The portable version's updates: a signed zip, its `mindbench.exe` in place of the running one |
 | `tools/portable/mindbench-portable.txt` | The file that makes the Windows zip portable (and explains it) |
 | `src-tauri/src/phone.rs` | The phone reaching the sync folder: Android's "All files access", finding the folder |
 | `src-tauri/src/chat.rs` | Chatting with an AI directly (OpenAI chat API, streamed), for the phone and for chats without Lumo Code |

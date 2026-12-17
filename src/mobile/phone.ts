@@ -23,6 +23,9 @@ export interface PhoneMessage {
   content: string;
   /** Which AI wrote it (assistant), e.g. "Groq (openai/gpt-oss-120b)". */
   ai?: string;
+  /** The same, for the sync folder (assistant). */
+  provider?: string;
+  model?: string;
 }
 
 export interface PhoneChat {
@@ -30,6 +33,12 @@ export interface PhoneChat {
   title: string;
   updated: number;
   messages: PhoneMessage[];
+  /** In the sync folder too (see `shareChat`): the conversation's id there, and how
+   *  many of its turns (`turnsIn`) are in it. */
+  cid?: string;
+  synced?: number;
+  /** Deleted on the computer: kept here, not shared again. */
+  unshared?: boolean;
 }
 
 /** The AIs the phone can talk to itself (chat.rs). */
@@ -101,7 +110,13 @@ export function newChat(): PhoneChat {
 }
 
 export function deleteChat(id: string) {
-  phone.chats = phone.chats.filter((c) => c.id !== id);
+  const c = phone.chats.find((x) => x.id === id);
+  phone.chats = phone.chats.filter((x) => x.id !== id);
+  // Gone on the computer too, as a conversation deleted there goes everywhere.
+  if (c?.cid && phone.computer.dir)
+    void call("vault_delete", { ...where(), sessionId: c.id })
+      .then(() => freshen(true))
+      .catch(() => {});
 }
 
 // Pieces of replies coming in, by request id.
@@ -158,6 +173,7 @@ export async function send(chat: PhoneChat, text: string, historyFor?: (ai: AiEn
       const done = await call<Done>("chat_send", { id, provider: ai.provider, model: ai.model, messages, url: urlFor(ai.provider) });
       phone.records.push({ id: `${chat.id}:${chat.messages.length}`, ts: Date.now(), provider: ai.provider, model: ai.model, input: done.input, output: done.output });
       chat.updated = Date.now();
+      Object.assign(reply, { provider: ai.provider, model: done.model || ai.model });
       return { text: reply.content, provider: ai.provider, model: done.model || ai.model, input: done.input, output: done.output };
     } catch (e) {
       const msg = String(e);
@@ -212,12 +228,71 @@ export async function pullFromComputer(passphrase?: string, addAis = true): Prom
 /** Keys changed on the computer: take them again now and then, quietly. */
 export function startPulling() {
   const quietly = () => {
-    if (phone.computer.dir && phone.computer.from && document.visibilityState === "visible")
+    if (phone.computer.dir && phone.computer.from && document.visibilityState === "visible") {
       pullFromComputer(undefined, false).catch(() => {});
+      void shareAll();
+    }
   };
   quietly();
   document.addEventListener("visibilitychange", quietly);
 }
+
+// --- the phone's own chats on the computer -------------------------------------------
+
+/** The turns of a chat as the sync folder has them: questions and answers with text. */
+export const turnsIn = (chat: PhoneChat) => chat.messages.filter((m) => m.role !== "notice" && m.content.trim());
+
+const sharing = new Set<string>();
+
+/** A chat begun on the phone goes into the sync folder too, so it shows up with the
+ *  computer's chats and can go on there: its first turns start it there
+ *  (`vault_start`), later ones are added (`vault_append`). Up to the last answer: a
+ *  question without one waits. Quiet: what fails is tried again next time. */
+export async function shareChat(chat: PhoneChat): Promise<void> {
+  if (!phone.computer.dir || chat.unshared || sharing.has(chat.id) || phone.busy[chat.id]) return;
+  const turns = turnsIn(chat);
+  const end = turns.map((m) => m.role).lastIndexOf("assistant") + 1;
+  const fresh = turns.slice(chat.synced ?? 0, end);
+  if (!fresh.length) return;
+  const said = fresh.map((m) =>
+    m.role === "user" ? { kind: "user", text: m.content } : { kind: "assistant", text: m.content, provider: m.provider ?? "", model: m.model ?? m.ai ?? "" });
+  sharing.add(chat.id);
+  try {
+    await freshen(true);
+    if (chat.cid) await call("vault_append", { ...where(), id: chat.cid, said });
+    else chat.cid = await call<string>("vault_start", { ...where(), sessionId: chat.id, said });
+    chat.synced = end;
+    await freshen(true);
+  } catch (e) {
+    // Offline, no passphrase yet, or busy on the computer: next time.
+    if (String(e).includes("sync-gone")) chat.unshared = true;
+  } finally {
+    sharing.delete(chat.id);
+  }
+}
+
+/** Takes in what the computer added to a shared chat. */
+export async function catchUp(chat: PhoneChat): Promise<void> {
+  if (!chat.cid || !phone.computer.dir || sharing.has(chat.id) || phone.busy[chat.id]) return;
+  let opened: Opened;
+  try {
+    opened = await openComputer(chat.cid);
+  } catch (e) {
+    // Deleted on the computer: the phone keeps its copy, no longer shared.
+    if (String(e).includes("sync-gone")) chat.unshared = true;
+    return;
+  }
+  const theirs = opened.steps.filter((s) => (s.kind === "user" || s.kind === "assistant") && s.text.trim());
+  const have = chat.synced ?? 0;
+  // Only when the phone has nothing of its own waiting: else its turns go first.
+  if (theirs.length <= have || turnsIn(chat).length !== have) return;
+  for (const s of theirs.slice(have)) chat.messages.push({ role: s.kind as "user" | "assistant", content: s.text });
+  chat.synced = theirs.length;
+  chat.updated = Date.now();
+}
+
+/** All chats with turns not in the sync folder yet. */
+export const shareAll = () => Promise.all(phone.chats.map((c) => shareChat(c)));
 
 // --- the computer's conversations (step 6d) ---------------------------------------
 
@@ -237,12 +312,18 @@ export interface Opened {
 
 /** The name the phone's turns and busy marks go by on the other devices. */
 const where = () => ({ dir: phone.computer.dir, device: t("mobileDeviceName") });
-export const browseComputer = () => freshen().then(() => call<Remote[]>("vault_browse", where()));
+export const browseComputer = () =>
+  freshen()
+    .then(() => call<Remote[]>("vault_browse", where()))
+    // The phone's own chats are on its chats screen already.
+    .then((list) => list.filter((r) => !phone.chats.some((c) => c.cid === r.id)));
 export const openComputer = (id: string) => freshen().then(() => call<Opened>("vault_open", { ...where(), id }));
 export const searchComputer = (query: string) => freshen().then(() => call<ComputerHit[]>("vault_search", { ...where(), query }));
 
-/** With the sync folder on a WebDAV server: what went wrong in the last mirror round. */
-export const remoteState = reactive({ error: "" });
+/** With the sync folder on a WebDAV server: how the mirror rounds go. `error` is in
+ *  words, `network` says the server couldn't be reached, `since` when it started
+ *  going wrong, `last` when a round last worked (all ms). */
+export const remoteState = reactive({ error: "", network: false, since: 0, last: 0 });
 let lastMirror = 0;
 
 /** With the sync folder on a WebDAV server: brings the phone's copy in step (at
@@ -253,9 +334,11 @@ export async function freshen(now = false): Promise<void> {
   lastMirror = Date.now();
   try {
     await mirrorRemote(c.url, c.user ?? "", false);
-    remoteState.error = "";
+    Object.assign(remoteState, { error: "", network: false, since: 0, last: Date.now() });
   } catch (e) {
     remoteState.error = explainRemote(e) ?? String(e);
+    remoteState.network = String(e).startsWith("network:");
+    remoteState.since ||= Date.now();
   }
 }
 

@@ -8,7 +8,7 @@
 // a conversation can be continued on any device: the same conversation, not a copy.
 // Settings and keys go in a file of their own (share.rs).
 
-import { reactive } from "vue";
+import { reactive, watch } from "vue";
 import { call } from "./bridge";
 import { shareLimits } from "./limits";
 import { projects, saveSettings, settings, type Settings } from "./settings";
@@ -66,6 +66,8 @@ export const sync = reactive({
   total: 0,
   /** An error code from the Rust side (sync-missing, sync-no-passphrase, …) or a message. */
   error: "",
+  /** When the rounds started going wrong (ms); 0 while they work. */
+  errorSince: 0,
   /** A passphrase is set on this device: sync is on. */
   sharing: false,
   /** Who wrote the shared settings last, and when (ms). */
@@ -84,6 +86,12 @@ export const sync = reactive({
    *  and whether this device's passphrase opens one. */
   people: { count: 0, mine: false },
 });
+
+// Since when it goes wrong: set on the first failed round, cleared by a good one.
+watch(
+  () => sync.error,
+  (e) => (sync.errorSince = e ? sync.errorSince || Date.now() : 0),
+);
 
 /** Who uses the sync folder (people.rs sync_people). */
 export async function loadPeople(): Promise<void> {
@@ -308,6 +316,12 @@ turnHooks.after = (s) => {
 export function startSync(planCheckDir: string | null, chatDir: string | null): void {
   skipCwd = planCheckDir;
   chatCwd = chatDir;
+  // A folder saved as "~/…" before Mindbench understood that: the real path now.
+  if (settings.syncDir.trim().startsWith("~"))
+    void call<string>("path_expand", { path: settings.syncDir }).then((p) => {
+      settings.syncDir = p;
+      saveSettings();
+    }, () => {});
   void call<boolean>("share_passphrase_has").then(
     (has) => {
       sync.sharing = has;

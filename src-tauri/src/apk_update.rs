@@ -34,7 +34,6 @@ pub fn is_newer(a: &str, b: &str) -> bool {
     parse(b) > parse(a)
 }
 
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 /// Checks `data` against a signature made with the update key. Both come as Tauri
 /// writes them: base64 of minisign's text files.
 pub fn verify(pubkey_b64: &str, data: &[u8], sig_b64: &str) -> Result<(), String> {
@@ -49,7 +48,7 @@ pub fn verify(pubkey_b64: &str, data: &[u8], sig_b64: &str) -> Result<(), String
 }
 
 /// The update key and where releases are, from the app's built-in configuration.
-fn source(app: &tauri::AppHandle) -> Result<(String, String), String> {
+pub(crate) fn source(app: &tauri::AppHandle) -> Result<(String, String), String> {
     let cfg = app.config().plugins.0.get("updater").cloned().unwrap_or(Value::Null);
     let key = cfg.get("pubkey").and_then(Value::as_str).ok_or("update-no-key")?.to_string();
     let latest = cfg.pointer("/endpoints/0").and_then(Value::as_str).ok_or("update-no-source")?;

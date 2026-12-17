@@ -1,8 +1,9 @@
 <!-- Mindbench. Copyright (C) 2026 wwoutt. GPL-3.0-or-later. -->
 <!-- The phone app (phase 4, step 6). Lumo Code doesn't run on a phone, so this is a
      chat app of its own that talks to the free AIs directly (src/mobile/phone.ts,
-     src-tauri/src/chat.rs). Screens: the chats, one chat, the AIs, and the computer's
-     conversations (from the sync folder), where the phone goes on in one of them. -->
+     src-tauri/src/chat.rs). Screens: the chats, one chat, the computer's conversations
+     (from the sync folder), where the phone goes on in one of them, and the settings
+     (⚙): the AIs, syncing with the computer, and the version. -->
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { call, openExternal } from "./lib/bridge";
@@ -11,7 +12,7 @@ import { freeAi, freeLimits } from "./lib/freeAis";
 import { t } from "./lib/i18n";
 import { allRecords, limitState } from "./lib/limits";
 import {
-  browseComputer, chatOf, deleteChat, remoteState, newChat, openComputer as openRemote, phone, PHONE_PROVIDERS, pullFromComputer, searchComputer, send, sendToComputer, startPulling, stop, urlFor,
+  browseComputer, catchUp, chatOf, deleteChat, freshen, remoteState, shareChat, newChat, openComputer as openRemote, phone, PHONE_PROVIDERS, pullFromComputer, searchComputer, send, sendToComputer, startPulling, stop, urlFor,
   type ComputerHit, type PhoneChat,
 } from "./mobile/phone";
 import type { Remote } from "./lib/sync";
@@ -20,14 +21,82 @@ import AiCost from "./components/AiCost.vue";
 import { connectRemote, explainRemote, forgetRemote, plainHttp } from "./lib/remote";
 import { roundEvery } from "./lib/pace";
 import { apkUpdate, checkApkUpdate, installApkUpdate, startApkUpdateChecks } from "./mobile/update";
+import { onBackButtonPress } from "@tauri-apps/api/app";
+import { statusLine, tickStatus } from "./lib/syncStatus";
 
-type Screen = { name: "chats" } | { name: "chat"; id: string } | { name: "ais" } | { name: "computer" } | { name: "conv"; conv: Remote };
-const screen = ref<Screen>(phone.chain.length ? { name: "chats" } : { name: "ais" });
+type Screen =
+  | { name: "chats" }
+  | { name: "chat"; id: string }
+  | { name: "computer" }
+  | { name: "conv"; conv: Remote }
+  | { name: "settings" }
+  | { name: "ais" }
+  | { name: "sync" };
+const screen = ref<Screen>({ name: "chats" });
+
+/** One line under each settings entry: what is set up now. */
+const aisSummary = computed(() =>
+  phone.chain.length ? t("mobileAisCount", { n: phone.chain.length, ai: aiLabel(phone.chain[0]) }) : t("mobileAisNone"),
+);
+const syncSummary = computed(() => {
+  const c = phone.computer;
+  const how = c.url ? t("mobileSyncVia", { where: hostOf(c.url) }) : c.from ? t("mobileSyncViaFolder") : "";
+  if (!how) return t("mobileSyncNone");
+  if (phoneStatus.value) return `${how} · ${phoneStatus.value.text}`;
+  return c.from ? `${how} · ${t("mobileSyncFrom", { from: c.from })}` : how;
+});
+/** How the WebDAV rounds go: "Gesynct, 12 s geleden" or what's wrong since when. */
+const phoneStatus = computed(() =>
+  phone.computer.url ? statusLine(remoteState.last || null, remoteState.error, remoteState.since, remoteState.network) : null);
+// While the sync page or the settings menu is open: a fresh round, and a clock for "… geleden".
+let stopTick: (() => void) | null = null;
+watch(
+  () => screen.value.name === "sync" || screen.value.name === "settings",
+  (on) => {
+    if (on && !stopTick) {
+      stopTick = tickStatus();
+      void freshen(true);
+    } else if (!on && stopTick) {
+      stopTick();
+      stopTick = null;
+    }
+  },
+);
+onUnmounted(() => stopTick?.());
+
+/** Android's back button: one screen up, the way the ‹ buttons go; on the chats
+ *  screen the app goes to the background. */
+function goBack() {
+  const s = screen.value;
+  if (naming.value !== null) return void (naming.value = null);
+  if (s.name === "chat") back();
+  else if (s.name === "conv") void openComputer();
+  else if (s.name === "ais" || s.name === "sync") screen.value = { name: "settings" };
+  else if (s.name !== "chats") screen.value = { name: "chats" };
+  else void call("phone_background").catch(() => {});
+}
+let backButton: { unregister: () => Promise<void> } | null = null;
+onMounted(() => {
+  // Only in the app itself: in a browser during development there is no back button.
+  onBackButtonPress(goBack).then((l) => (backButton = l), () => {});
+});
+onUnmounted(() => void backButton?.unregister());
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
 
 const chat = computed<PhoneChat | undefined>(() => {
   const s = screen.value;
   return s.name === "chat" ? phone.chats.find((c) => c.id === s.id) : undefined;
 });
+
+// Opening a chat shows what was added on the computer at once.
+watch(chat, (c) => void (c && catchUp(c)));
 
 function openNew() {
   screen.value = { name: "chat", id: newChat().id };
@@ -42,7 +111,10 @@ async function submit() {
   const text = draft.value.trim();
   if (!text || !chat.value || phone.busy[chat.value.id]) return;
   draft.value = "";
-  await send(chat.value, text);
+  const c = chat.value;
+  await send(c, text);
+  // On the computer too (phone.ts shareChat).
+  void shareChat(c);
 }
 
 watch(
@@ -183,7 +255,8 @@ async function findFolders() {
 }
 
 /** The sync folder in a folder Syncthing keeps here, or on a WebDAV server. */
-const way = ref<"folder" | "server">(phone.computer.url ? "server" : "folder");
+// The built-in WebDAV way first; the Syncthing folder only when that is set up already.
+const way = ref<"folder" | "server">(phone.computer.dir && !phone.computer.url ? "folder" : "server");
 const server = ref({ url: phone.computer.url ?? "", user: phone.computer.user ?? "", password: "" });
 const connecting = ref(false);
 
@@ -206,7 +279,7 @@ async function connect() {
 function disconnect() {
   void forgetRemote();
   Object.assign(phone.computer, { url: "", user: "", dir: "", from: null, ts: 0 });
-  way.value = "folder";
+  way.value = "server";
 }
 
 async function pull() {
@@ -290,6 +363,8 @@ async function openConv(conv: Remote) {
 /** Reads the open conversation again: turns from the computer come in while it's open. */
 async function refresh() {
   const s = screen.value;
+  // An open chat of the phone's own that's on the computer too: what was added there.
+  if (s.name === "chat") return void (chat.value && catchUp(chat.value));
   if (s.name !== "conv" || (remote.value && phone.busy[remote.value.id])) return;
   try {
     const opened = await openRemote(s.conv.id);
@@ -356,7 +431,7 @@ const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", m
       <header class="m-bar">
         <img src="/mindbench.svg" alt="" class="m-logo" />
         <h1>Mindbench</h1>
-        <button class="btn" @click="screen = { name: 'ais' }">{{ t("mobileAis") }}</button>
+        <button class="icon-btn m-gear" :aria-label="t('settings')" :title="t('settings')" @click="screen = { name: 'settings' }">⚙</button>
       </header>
       <div class="m-scroll">
         <button class="btn primary m-wide" :disabled="!phone.chain.length" @click="openNew">{{ t("mobileNewChat") }}</button>
@@ -373,7 +448,13 @@ const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", m
           <p class="muted small">{{ t("apkOnlyOwn") }}</p>
         </div>
         <p v-if="apkUpdate.error" class="bad small">{{ apkUpdate.error }}</p>
-        <p v-if="!phone.chain.length" class="hint">{{ t("mobileNoAis") }}</p>
+        <div v-if="!phone.chain.length" class="m-item">
+          <p class="small">{{ t("mobileNoAis") }}</p>
+          <div class="m-row wrap">
+            <button class="btn primary" @click="screen = { name: 'sync' }">{{ t("mobileSetupPull") }}</button>
+            <button class="btn" @click="screen = { name: 'ais' }">{{ t("mobileSetupAis") }}</button>
+          </div>
+        </div>
         <p v-else-if="!phone.chats.length" class="hint">{{ t("mobileNoChats") }}</p>
         <div v-for="c in phone.chats" :key="c.id" class="m-item" role="button" tabindex="0" @click="screen = { name: 'chat', id: c.id }">
           <div class="m-row">
@@ -382,11 +463,39 @@ const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", m
           </div>
           <div class="muted small">{{ time(c.updated) }}</div>
         </div>
-        <p class="muted small m-version">
-          Mindbench {{ apkUpdate.current }}
-          <button class="link-btn small" :disabled="apkUpdate.checking" @click="checkApkUpdate(true)">{{ apkUpdate.checking ? t("apkChecking") : t("apkCheck") }}</button>
-          <span v-if="apkUpdate.current && !apkUpdate.available && !apkUpdate.checking && !apkUpdate.error">· {{ t("apkUpToDate") }}</span>
-        </p>
+      </div>
+    </section>
+
+    <!-- the settings: a menu, each entry with what is set up now -->
+    <section v-else-if="screen.name === 'settings'" class="m-screen">
+      <header class="m-bar">
+        <button class="icon-btn" :aria-label="t('mobileBack')" @click="screen = { name: 'chats' }">‹</button>
+        <div class="m-bar-title">{{ t("settings") }}</div>
+      </header>
+      <div class="m-scroll">
+        <div class="m-item m-nav" role="button" tabindex="0" @click="screen = { name: 'ais' }" @keydown.enter="screen = { name: 'ais' }">
+          <div class="grow">
+            <div class="m-item-title">{{ t("mobileAis") }}</div>
+            <div class="muted small">{{ aisSummary }}</div>
+          </div>
+          <span class="m-chevron" aria-hidden="true">›</span>
+        </div>
+        <div class="m-item m-nav" role="button" tabindex="0" @click="screen = { name: 'sync' }" @keydown.enter="screen = { name: 'sync' }">
+          <div class="grow">
+            <div class="m-item-title">{{ t("mobileSyncTitle") }}</div>
+            <div class="muted small">{{ syncSummary }}</div>
+          </div>
+          <span class="m-chevron" aria-hidden="true">›</span>
+        </div>
+        <div class="m-label">{{ t("mobileAbout") }}</div>
+        <div class="m-item">
+          <div class="m-item-title">Mindbench {{ apkUpdate.current }}</div>
+          <p v-if="apkUpdate.available" class="small">{{ t("updateAvailable", { v: apkUpdate.available.version }) }}</p>
+          <p v-else-if="apkUpdate.current && !apkUpdate.checking && !apkUpdate.error" class="muted small">{{ t("apkUpToDate") }}</p>
+          <p v-if="apkUpdate.error" class="bad small">{{ apkUpdate.error }}</p>
+          <button class="btn" :disabled="apkUpdate.checking" @click="checkApkUpdate(true)">{{ apkUpdate.checking ? t("apkChecking") : t("apkCheck") }}</button>
+          <p class="muted small">{{ t("apkOnlyOwn") }}</p>
+        </div>
       </div>
     </section>
 
@@ -480,10 +589,9 @@ const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", m
     </section>
 
     <!-- the AIs -->
-    <section v-else class="m-screen">
+    <section v-else-if="screen.name === 'ais'" class="m-screen">
       <header class="m-bar">
-        <button v-if="phone.chain.length" class="icon-btn" :aria-label="t('mobileBack')" @click="screen = { name: 'chats' }">‹</button>
-        <img v-else src="/mindbench.svg" alt="" class="m-logo" />
+        <button class="icon-btn" :aria-label="t('mobileBack')" @click="screen = { name: 'settings' }">‹</button>
         <div class="m-bar-title">{{ t("mobileAis") }}</div>
       </header>
       <div class="m-scroll">
@@ -537,13 +645,21 @@ const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", m
           </div>
         </template>
         <p class="hint">{{ t("mobileKeysNote") }}</p>
+      </div>
+    </section>
 
-        <div class="m-label">{{ t("mobileFromPc") }}</div>
+    <!-- syncing with the computer: its keys, AIs and conversations -->
+    <section v-else class="m-screen">
+      <header class="m-bar">
+        <button class="icon-btn" :aria-label="t('mobileBack')" @click="screen = { name: 'settings' }">‹</button>
+        <div class="m-bar-title">{{ t("mobileSyncTitle") }}</div>
+      </header>
+      <div class="m-scroll">
         <div class="m-item">
           <p class="small">{{ t("mobileFromPcIntro") }}</p>
           <div class="m-row wrap" role="radiogroup" :aria-label="t('syncWay')">
-            <label class="check"><input v-model="way" type="radio" value="folder" :disabled="!!phone.computer.url" /> <span>{{ t("mobileWayFolder") }}</span></label>
             <label class="check"><input v-model="way" type="radio" value="server" /> <span>{{ t("mobileWayServer") }}</span></label>
+            <label class="check"><input v-model="way" type="radio" value="folder" :disabled="!!phone.computer.url" /> <span>{{ t("mobileWayFolder") }}</span></label>
           </div>
           <template v-if="way === 'server'">
             <template v-if="!phone.computer.url">
@@ -556,7 +672,7 @@ const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", m
             </template>
             <template v-else>
               <p class="ok small">✓ {{ t("remoteConnected", { url: phone.computer.url }) }}</p>
-              <p v-if="remoteState.error" class="bad small">{{ remoteState.error }}</p>
+              <p v-if="phoneStatus" :class="phoneStatus.ok ? 'muted' : 'bad'" class="small">{{ phoneStatus.text }}</p>
               <input v-if="askPass" v-model="pass" type="password" autocomplete="off" :placeholder="t('mobilePassphrase')" />
               <div class="m-row wrap">
                 <button class="btn primary" :disabled="(askPass && !pass) || pulling" @click="pull">{{ pulling ? t("aiChecking") : t("mobilePull") }}</button>
@@ -597,6 +713,9 @@ const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", m
 <style scoped>
 .m-app { height: 100%; display: flex; flex-direction: column; }
 .m-screen { display: flex; flex-direction: column; height: 100%; padding-top: env(safe-area-inset-top); }
+.m-gear { margin-left: auto; font-size: 1.4rem; }
+.m-item.m-nav { flex-direction: row; align-items: center; gap: 0.75rem; cursor: pointer; text-align: left; }
+.m-chevron { font-size: 1.6rem; opacity: 0.5; }
 .m-bar { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
 .m-bar h1 { font-size: 20px; margin: 0; flex: 1; }
 .m-bar-title { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -604,7 +723,6 @@ const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", m
 .m-logo { width: 28px; height: 28px; }
 .m-scroll { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
 .m-wide { width: 100%; padding: 12px; font-size: 16px; }
-.m-version { text-align: center; margin-top: 12px; }
 .m-update { border-color: var(--accent); }
 .m-item { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; display: flex; flex-direction: column; gap: 8px; }
 .m-item-title { font-weight: 600; }

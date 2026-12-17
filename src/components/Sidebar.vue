@@ -5,6 +5,7 @@ import { t } from "../lib/i18n";
 import { keysOf } from "../lib/shortcuts";
 import { projects, settings } from "../lib/settings";
 import { sync } from "../lib/sync";
+import { desktopStatus } from "../lib/syncStatus";
 import UsageCard from "./UsageCard.vue";
 import { usesLumo } from "../lib/usage";
 import UpdateBanner from "./UpdateBanner.vue";
@@ -116,8 +117,8 @@ function folderName(p: string) {
       <button class="side-link" :class="{ on: view === 'search' }" :title="keysOf('search')" @click="emit('view', 'search')">
         ⌕ {{ t("search") }}
       </button>
-      <button v-if="settings.syncDir" class="side-link" :class="{ on: view === 'devices' }" @click="emit('view', 'devices')">
-        ⇄ {{ t("devicesTitle") }}<span v-if="sync.unmapped.length + sync.forks.length" class="count">{{ sync.unmapped.length + sync.forks.length }}</span>
+      <button v-if="settings.syncDir" class="side-link" :class="{ on: view === 'devices' }" :title="desktopStatus()?.text" @click="emit('view', 'devices')">
+        ⇄ {{ t("devicesTitle") }}<span v-if="sync.sharing && sync.error" class="bad" aria-hidden="true"> ⚠</span><span v-if="sync.unmapped.length + sync.forks.length" class="count">{{ sync.unmapped.length + sync.forks.length }}</span>
       </button>
       <button class="side-link" :title="t('palettePlaceholder')" @click="emit('palette')">
         ⌘ {{ t("palettePlaceholder").replace("…", "") }} <span class="side-keys">{{ keysOf("palette") }}</span>

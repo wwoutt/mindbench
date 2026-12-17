@@ -49,6 +49,7 @@ const ERRORS: Record<string, Key> = {
   "remote-full": "remoteFull",
   "remote-not-stored": "remoteNotStored",
   "remote-bad-answer": "remoteBadAnswer",
+  "remote-not-folder": "remoteNotFolder",
 };
 
 /** A readable reason for one of remote.rs's error codes; null for other errors. */

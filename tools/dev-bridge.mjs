@@ -336,7 +336,7 @@ const commands = {
   lumo_login: ({ lumo }) => {
     const bin = findLumo(lumo);
     if (!bin) throw "lumo-not-found";
-    const r = spawnSync(bin, ["login"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const r = spawnSync(bin, ["login"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); // the app uses --no-browser and opens the link itself
     if (r.status !== 0) throw (r.stderr ?? "").trim().replace(/^Error: /, "");
     return null;
   },
@@ -614,6 +614,7 @@ const commands = {
   vault_read: ({ dir, device, id }) => vaultCall({ cmd: "read", dir, device, id }),
   vault_open: ({ dir, device, id }) => vaultCall({ cmd: "open", dir, device, id }),
   vault_append: ({ dir, device, id, said }) => vaultCall({ cmd: "append", dir, device, id, said }),
+  vault_start: ({ dir, device, sessionId, said }) => vaultCall({ cmd: "start", dir, device, sessionId, said }),
   vault_search: ({ dir, device, query }) => vaultCall({ cmd: "search", dir, device, query }),
   vault_usage: ({ dir, device, mine }) => vaultCall({ cmd: "usage", dir, device, mine }),
   // No network from the dev bridge: the tier is unknown.
@@ -635,6 +636,8 @@ const commands = {
   // with a mindbench-settings.enc in it; "test passphrase 123" opens it.
   phone_files_access: () => devFilesAccess,
   phone_files_ask: () => { devFilesAccess = true; },
+  phone_background: () => {},
+  path_expand: ({ path: p }) => (p.trim() === "~" ? homedir() : p.trim().startsWith("~/") ? path.join(homedir(), p.trim().slice(2)) : p.trim()),
   phone_find_sync: () => [],
   share_pull: ({ dir, passphrase }) => {
     if (!existsSync(path.join(dir, "mindbench-settings.enc"))) throw new Error("sync-no-file");

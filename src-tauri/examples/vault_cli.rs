@@ -73,6 +73,7 @@ fn run(req: &Value) -> Result<Value, String> {
         "read" => serde_json::to_value(v.read(&pass, &s("id"))?),
         "open" => serde_json::to_value(v.open(&pass, &s("id"))?),
         "append" => serde_json::to_value(v.append(&pass, &s("id"), &serde_json::from_value::<Vec<mindbench_lib::vault::Said>>(req.get("said").cloned().unwrap_or_default()).map_err(|e| e.to_string())?)?),
+        "start" => serde_json::to_value(v.start(&pass, &s("sessionId"), &serde_json::from_value::<Vec<mindbench_lib::vault::Said>>(req.get("said").cloned().unwrap_or_default()).map_err(|e| e.to_string())?)?),
         "search" => serde_json::to_value(v.search(&pass, &s("query"))?),
         "usage" => serde_json::to_value(v.usage(&pass, req.get("mine").filter(|m| !m.is_null()))?),
         "forkRead" => serde_json::to_value(v.read_fork(&pass, &s("file"))?),

@@ -1,26 +1,18 @@
 <!-- Mindbench. Copyright (C) 2026 wwoutt. GPL-3.0-or-later. -->
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
-import { pickFolder } from "../lib/bridge";
-import { lang, t, type Key } from "../lib/i18n";
+import { computed, onMounted, onUnmounted, ref } from "vue";
+import { call, pickFolder } from "../lib/bridge";
+import { lang, t } from "../lib/i18n";
 import { saveSettings, settings } from "../lib/settings";
 import { deviceName, loadPeople, setPassphrase, sync, syncNow } from "../lib/sync";
-import { connectRemote, explainRemote, forgetRemote, plainHttp } from "../lib/remote";
+import { connectRemote, forgetRemote, plainHttp } from "../lib/remote";
 import { IDLE_CHOICES } from "../lib/pace";
+import { desktopStatus, explainSync, tickStatus } from "../lib/syncStatus";
 
-const ERRORS: Record<string, Key> = {
-  "sync-missing": "syncMissing",
-  "sync-not-absolute": "syncNotAbsolute",
-  "sync-overlaps-lumo": "syncOverlaps",
-  "sync-wrong-passphrase": "shareWrongPassphrase",
-  "sync-passphrase-short": "sharePassphraseShort",
-  "sync-bad-file": "shareBadFile",
-  "sync-no-passphrase": "shareNoPassphrase",
-  "sync-gone": "syncGone",
-  "sync-not-yours": "peopleNotYours",
-};
-const explain = (code: string) => (ERRORS[code] ? t(ERRORS[code]) : (explainRemote(code) ?? code));
+const explain = explainSync;
 const error = computed(() => (sync.error ? explain(sync.error) : ""));
+const status = computed(() => desktopStatus());
+onUnmounted(tickStatus());
 
 const pass = ref("");
 const pass2 = ref("");
@@ -57,7 +49,9 @@ async function choose() {
   }
 }
 
-function changed() {
+async function changed() {
+  // "~/Sync" means the folder in your home folder, as in a terminal.
+  if (settings.syncDir.trim().startsWith("~")) settings.syncDir = await call<string>("path_expand", { path: settings.syncDir }).catch(() => settings.syncDir);
   saveSettings();
   sync.error = "";
   void loadPeople();
@@ -151,8 +145,8 @@ onMounted(() => {
     <p class="hint">{{ t("syncDeviceHint") }}</p>
     <template v-if="settings.syncDir">
       <template v-if="sync.sharing">
-        <p v-if="error" class="bad small">{{ error }}</p>
-        <p v-else-if="sync.last" class="ok small">✓ {{ t("syncDone", { n: sync.total, time: clock(sync.last) }) }}</p>
+        <p v-if="status && !status.ok" class="bad small">{{ status.text }}</p>
+        <p v-else-if="status" class="ok small" :title="clock(sync.last!)">✓ {{ status.text }} · {{ t("syncDone", { n: sync.total }) }}</p>
         <div class="row">
           <button class="btn" :disabled="sync.busy" @click="syncNow">{{ sync.busy ? t("checking") : t("syncNow") }}</button>
           <button class="link-btn small" @click="stop">{{ t("syncStop") }}</button>

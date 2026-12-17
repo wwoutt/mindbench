@@ -23,6 +23,7 @@ pub mod engine;
 pub mod sessions;
 mod phone;
 mod portable;
+mod portable_update;
 pub mod remote;
 mod claude;
 mod files;
@@ -80,6 +81,22 @@ fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// A folder typed as "~/Sync" or "~" means your home folder, as in a terminal.
+pub(crate) fn expand_home(path: &str) -> String {
+    let p = path.trim();
+    let rest = if p == "~" { Some("") } else { p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\")) };
+    match (rest, home_dir()) {
+        (Some(rest), Some(home)) if rest.is_empty() => home.to_string_lossy().into_owned(),
+        (Some(rest), Some(home)) => home.join(rest).to_string_lossy().into_owned(),
+        _ => p.to_string(),
+    }
+}
+
+#[tauri::command]
+fn path_expand(path: String) -> String {
+    expand_home(&path)
+}
+
 pub(crate) fn lumo_home() -> Option<PathBuf> {
     std::env::var_os("LUMO_HOME")
         .map(PathBuf::from)
@@ -118,6 +135,7 @@ fn lumo_command(lumo: Option<&str>) -> Result<Command, String> {
     let path = find_lumo(lumo).ok_or_else(|| "lumo-not-found".to_string())?;
     let mut cmd = Command::new(path);
     cmd.env("NO_COLOR", "1");
+    without_appimage_env(&mut cmd);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -125,6 +143,30 @@ fn lumo_command(lumo: Option<&str>) -> Result<Command, String> {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     Ok(cmd)
+}
+
+/// Run from an AppImage, Mindbench has the AppImage's own GTK and GLib settings in its
+/// environment. Programs it starts (Lumo Code, and the browser that one may open)
+/// would load the AppImage's libraries with them and can hang, so they get the
+/// environment as it was before the AppImage started.
+fn without_appimage_env(cmd: &mut Command) {
+    let Some(appdir) = std::env::var_os("APPDIR").filter(|_| std::env::var_os("APPIMAGE").is_some()) else { return };
+    for var in [
+        "APPDIR", "APPIMAGE", "ARGV0", "OWD", "GTK_DATA_PREFIX", "GTK_THEME", "GSETTINGS_SCHEMA_DIR", "GI_TYPELIB_PATH",
+        "GIO_MODULE_DIR", "GTK_EXE_PREFIX", "GTK_PATH", "GTK_IM_MODULE_FILE", "GDK_PIXBUF_MODULE_FILE",
+    ] {
+        cmd.env_remove(var);
+    }
+    // Lists of folders: only the AppImage's own entries go.
+    for var in ["XDG_DATA_DIRS", "LD_LIBRARY_PATH", "PATH"] {
+        if let Some(v) = std::env::var_os(var) {
+            let kept: Vec<_> = std::env::split_paths(&v).filter(|p| !p.starts_with(&appdir)).collect();
+            match std::env::join_paths(kept) {
+                Ok(j) if !j.is_empty() => cmd.env(var, j),
+                _ => cmd.env_remove(var),
+            };
+        }
+    }
 }
 
 #[tauri::command]
@@ -397,6 +439,7 @@ async fn open_lumo_chat(app: AppHandle) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     portable::prepare();
+    portable_update::tidy();
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -460,13 +503,17 @@ pub fn run() {
             guard::guard_install,
             ai::ai_set_url,
             portable::is_portable,
+            portable_update::portable_update_install,
             vault::vault_browse,
             vault::vault_open,
             vault::vault_append,
+            vault::vault_start,
             vault::vault_delete,
             phone::phone_find_sync,
             phone::phone_files_access,
             phone::phone_files_ask,
+            path_expand,
+            phone::phone_background,
             apk_update::android_update_check,
             apk_update::android_update_install,
             remote::remote_dir,
@@ -516,6 +563,16 @@ mod tests {
         assert_eq!(d.as_deref(), Some("Talk short. Save tokens."));
         let (_, d) = parse_front_matter("---\ndescription: \"say \\\"hi\\\" first\"\n---\n");
         assert_eq!(d.as_deref(), Some("say \"hi\" first"));
+    }
+
+    #[test]
+    fn a_tilde_means_home() {
+        use crate::{expand_home, home_dir};
+        let home = home_dir().unwrap();
+        assert_eq!(expand_home("~"), home.to_string_lossy());
+        assert_eq!(expand_home(" ~/Sync "), home.join("Sync").to_string_lossy());
+        assert_eq!(expand_home("/data/sync"), "/data/sync");
+        assert_eq!(expand_home("~other/x"), "~other/x");
     }
 
     #[test]

@@ -81,6 +81,16 @@ pub fn phone_files_ask() -> Result<(), String> {
     Ok(())
 }
 
+/// The phone's back button on the first screen: the app goes to the background,
+/// as other Android apps do, instead of being closed.
+#[tauri::command]
+pub fn phone_background() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    return android::with_java(|env, activity| env.call_method(activity, "moveTaskToBack", "(Z)Z", &[jni::objects::JValue::Bool(1)]).map(|_| ()));
+    #[cfg(not(target_os = "android"))]
+    Ok(())
+}
+
 #[cfg(target_os = "android")]
 pub(crate) mod android {
     use jni::objects::{JObject, JValue};

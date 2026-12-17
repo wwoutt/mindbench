@@ -6,7 +6,7 @@ import { call } from "../lib/bridge";
 import { restartAll } from "../lib/agent";
 import { lang, setLang, t, type Lang } from "../lib/i18n";
 import { saveSettings, settings } from "../lib/settings";
-import { checkForUpdates, installUpdate, RELEASES_URL, updates } from "../lib/updater";
+import { checkForUpdates, downloadPortable, installUpdate, RELEASES_URL, updates } from "../lib/updater";
 import { openExternal } from "../lib/bridge";
 import Markdown from "./Markdown.vue";
 import LocalModels from "./LocalModels.vue";
@@ -99,7 +99,10 @@ onMounted(check);
           </div>
           <template v-else-if="updates.portable">
             <p class="muted small">{{ t("updatePortable") }}</p>
-            <button class="btn primary" @click="installUpdate">{{ t("updateDownload") }}</button>
+            <div class="row">
+              <button class="btn primary" @click="installUpdate">{{ t("updateNow") }}</button>
+              <button v-if="updates.error" class="btn" @click="downloadPortable">{{ t("updateDownload") }}</button>
+            </div>
           </template>
           <button v-else class="btn primary" @click="installUpdate">{{ t("updateNow") }}</button>
         </div>

@@ -80,9 +80,13 @@ const PROPFIND: &str = r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmln
 
 impl WebDav {
     pub fn new(url: &str, user: &str, pass: &str) -> Result<Self, String> {
-        let mut base = url::Url::parse(url.trim()).map_err(|_| "remote-bad-url".to_string())?;
+        let mut base = url::Url::parse(url.trim().trim_end_matches(['.', ',', ';'])).map_err(|_| "remote-bad-url".to_string())?;
         if !matches!(base.scheme(), "https" | "http") || base.host_str().is_none() {
             return Err("remote-bad-url".into());
+        }
+        // "example.org." is the same name, but many servers answer it with a 404.
+        if let Some(host) = base.host_str().filter(|h| h.ends_with('.')).map(|h| h.trim_end_matches('.').to_string()) {
+            base.set_host(Some(&host)).map_err(|_| "remote-bad-url".to_string())?;
         }
         if !base.path().ends_with('/') {
             base.set_path(&format!("{}/", base.path()));
@@ -131,11 +135,14 @@ impl WebDav {
 
     /// Checks the folder can be reached and written (Settings' "Test").
     pub async fn check(&self) -> Result<(), String> {
+        // A server that won't make or write in the folder (500, 405, 409, …) is mostly
+        // an address without the folder in it: a NAS shares e.g. …/mindbench/, not its root.
+        let not_folder = |e: String| if e.starts_with("remote-http-") { "remote-not-folder".to_string() } else { e };
         if self.propfind("", "0", true).await?.is_none() {
-            self.mkdir("").await?;
+            self.mkdir("").await.map_err(not_folder)?;
         }
         let probe = ".mindbench-check";
-        self.put(probe, b"ok".to_vec()).await?;
+        self.put(probe, b"ok".to_vec()).await.map_err(not_folder)?;
         let back = self.get(probe).await?;
         self.delete(probe).await?;
         if back != b"ok" {
@@ -1027,5 +1034,8 @@ pub mod tests {
         let w = WebDav::new("https://nas.example/dav/My Files", "", "").unwrap();
         assert_eq!(w.url("c1/a b.seg").as_str(), "https://nas.example/dav/My%20Files/c1/a%20b.seg");
         assert!(!safe_rel("../x") && !safe_rel("a//b") && !safe_rel("") && safe_rel("a/b.seg"));
+        // A dot after the host, or after the whole address pasted from a sentence.
+        assert_eq!(WebDav::new("https://dav.example.org./mindbench/", "", "").unwrap().url("x").as_str(), "https://dav.example.org/mindbench/x");
+        assert_eq!(WebDav::new("https://dav.example.org/mindbench/.", "", "").unwrap().url("x").as_str(), "https://dav.example.org/mindbench/x");
     }
 }
