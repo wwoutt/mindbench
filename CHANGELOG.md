@@ -3,7 +3,7 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
-## Unreleased
+## 0.9.0
 
 - Photos on the phone: 📷 takes one with the camera, 🖼 picks up to four from the
   gallery, and they go with the question to an AI that reads images (Gemini, the
