@@ -3,7 +3,7 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
-## Unreleased
+## 0.8.3
 
 - Phone: everything you set up is now under **⚙ Settings** (top right): AIs, syncing
   with your computer and the version, each saying what is set up now. A new phone
