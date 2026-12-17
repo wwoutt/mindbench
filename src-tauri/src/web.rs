@@ -10,7 +10,8 @@
 use serde::Serialize;
 use serde_json::Value;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 const MAX_BYTES: usize = 3 * 1024 * 1024;
 /// Characters of a page per call; `start` gives the next part.
@@ -118,8 +119,52 @@ async fn get(url: &str, headers: &[(&str, &str)]) -> Result<(url::Url, String, V
     Err("web: too many redirects".into())
 }
 
-static DROP: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"(?is)<!--.*?-->|<(script|style|noscript|svg|template|iframe|head|nav|footer)\b.*?</(script|style|noscript|svg|template|iframe|head|nav|footer)\s*>").unwrap());
+/// Comments, and the opening and closing tags of the blocks that aren't the page's text.
+static BLOCK: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?is)<!--.*?-->|<(/?)(script|style|noscript|svg|template|iframe|head|nav|footer)\b[^>]*>").unwrap());
+
+/// The page without comments, scripts, styles, menus and the like, each block up to
+/// its own closing tag: a menu with an icon (`<nav>…<svg>…</svg> Home…</nav>`) or a
+/// menu in a menu goes as a whole. A block that is never closed loses only its tag.
+fn drop_blocks(html: &str) -> String {
+    let lower = html.to_ascii_lowercase(); // same byte offsets
+    let (mut out, mut copied, mut pos) = (String::with_capacity(html.len()), 0, 0);
+    while let Some(c) = BLOCK.captures_at(html, pos) {
+        let m = c.get(0).unwrap();
+        pos = m.end();
+        let end = match c.get(2) {
+            None => Some(m.end()), // a comment
+            Some(_) if !c[1].is_empty() => None, // a stray closing tag: goes with the other tags
+            Some(n) => {
+                let name = n.as_str().to_ascii_lowercase();
+                if matches!(name.as_str(), "script" | "style") {
+                    // Their text isn't HTML: up to the first closing tag.
+                    lower[m.end()..].find(&format!("</{name}")).and_then(|i| lower[m.end() + i..].find('>').map(|j| m.end() + i + j + 1))
+                } else {
+                    let (mut depth, mut p, mut end) = (1, m.end(), None);
+                    while let Some(d) = BLOCK.captures_at(html, p) {
+                        p = d.get(0).unwrap().end();
+                        if d.get(2).is_some_and(|x| x.as_str().eq_ignore_ascii_case(&name)) {
+                            depth += if d[1].is_empty() { 1 } else { -1 };
+                            if depth == 0 {
+                                end = Some(p);
+                                break;
+                            }
+                        }
+                    }
+                    end
+                }
+            }
+        };
+        if let Some(end) = end {
+            out.push_str(&html[copied..m.start()]);
+            out.push(' ');
+            (copied, pos) = (end, end);
+        }
+    }
+    out.push_str(&html[copied..]);
+    out
+}
 static BREAK: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"(?i)<(br|/p|p|/div|div|/li|li|/tr|tr|/h[1-6]|h[1-6]|/section|section|/article|article|/blockquote|blockquote|/pre|pre|hr|/table|table|/ul|/ol|/dd|/dt)\b[^>]*>").unwrap());
 static LINK: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r#"(?is)<a\b[^>]*?href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>"#).unwrap());
@@ -171,7 +216,7 @@ fn unescape(s: &str) -> String {
 /// A web page as text: its title, and its text with links as `text (address)`.
 fn page_text(html: &str, base: &url::Url) -> (String, String) {
     let title = TITLE.captures(html).map(|c| unescape(TAG.replace_all(&c[1], "").trim())).unwrap_or_default();
-    let body = DROP.replace_all(html, " ");
+    let body = drop_blocks(html);
     let body = LINK.replace_all(&body, |c: &regex::Captures| {
         let text = TAG.replace_all(&c[2], "").trim().to_string();
         let href = unescape(&c[1]);
@@ -209,7 +254,17 @@ fn part_of(text: &str, start: usize) -> (String, Option<usize>) {
 /// A web page (or a text file on the web) as text.
 #[tauri::command]
 pub async fn web_fetch(url: String, start: Option<usize>) -> Result<Page, String> {
-    let (url, kind, body) = get(&url, &[("Accept", "text/html,text/plain,application/json;q=0.9,*/*;q=0.5")]).await?;
+    let start = start.unwrap_or(0);
+    // A later part of a page read a moment ago: from memory, not downloaded again.
+    // The first part is always fetched fresh.
+    if start > 0 {
+        if let Some(read) = recent_find(&RECENT, &url, Instant::now()) {
+            let (text, next) = part_of(&read.text, start);
+            return Ok(Page { url: read.url, title: read.title, text, next });
+        }
+    }
+    let asked = url;
+    let (url, kind, body) = get(&asked, &[("Accept", "text/html,text/plain,application/json;q=0.9,*/*;q=0.5")]).await?;
     let raw = String::from_utf8_lossy(&body);
     let (title, text) = if kind.contains("html") || (kind.is_empty() && raw.trim_start().starts_with('<')) {
         page_text(&raw, &url)
@@ -218,8 +273,41 @@ pub async fn web_fetch(url: String, start: Option<usize>) -> Result<Page, String
     } else {
         return Err(format!("web-not-text: {kind}"));
     };
-    let (text, next) = part_of(&text, start.unwrap_or(0));
-    Ok(Page { url: url.to_string(), title, text, next })
+    let (part, next) = part_of(&text, start);
+    if next.is_some() || start > 0 {
+        recent_keep(&RECENT, Read { asked, url: url.to_string(), title: title.clone(), text, at: Instant::now() });
+    }
+    Ok(Page { url: url.to_string(), title, text: part, next })
+}
+
+/// Pages read in parts lately, as text.
+static RECENT: Mutex<Vec<Read>> = Mutex::new(Vec::new());
+/// How long and how many: enough for the AI to read on, not a cache of the web.
+const RECENT_FOR: Duration = Duration::from_secs(10 * 60);
+const RECENT_PAGES: usize = 4;
+
+#[derive(Clone)]
+struct Read {
+    asked: String,
+    url: String,
+    title: String,
+    text: String,
+    at: Instant,
+}
+
+fn recent_find(recent: &Mutex<Vec<Read>>, asked: &str, now: Instant) -> Option<Read> {
+    let mut list = recent.lock().ok()?;
+    list.retain(|r| now.duration_since(r.at) < RECENT_FOR);
+    list.iter().find(|r| r.asked == asked).cloned()
+}
+
+fn recent_keep(recent: &Mutex<Vec<Read>>, read: Read) {
+    let Ok(mut list) = recent.lock() else { return };
+    list.retain(|r| r.asked != read.asked);
+    list.push(read);
+    if list.len() > RECENT_PAGES {
+        list.remove(0);
+    }
 }
 
 /// DuckDuckGo's results page without scripts: the results' titles, addresses
@@ -310,6 +398,33 @@ mod tests {
         for ip in ["1.1.1.1", "142.250.1.1", "2606:4700::1111"] {
             assert!(public_ip(ip.parse().unwrap()), "{ip}");
         }
+    }
+
+    #[test]
+    fn menus_go_as_a_whole() {
+        let html = r#"<HTML><Head><title>T</title></HEAD><body>
+            <nav><a href="/"><svg><path d="M0"/></svg> Home</a><nav><a>Sub</a></nav> Contact</nav>
+            <script>let s = "</nav><p>niet dit</p>";</script>
+            <!-- <nav> --> <p>De tekst.</p>
+            <footer>Voet <footer>meer</footer> nog</footer><nav>nooit dicht <p>Blijft.</p></body></html>"#;
+        let (_, text) = page_text(html, &url::Url::parse("https://example.org/").unwrap());
+        assert_eq!(text, "De tekst.\n\nnooit dicht\nBlijft.");
+    }
+
+    #[test]
+    fn reads_on_from_memory() {
+        let recent = Mutex::new(Vec::new());
+        let t0 = Instant::now();
+        let read = |n: usize| Read { asked: format!("https://example.org/{n}"), url: format!("https://example.org/{n}"), title: String::new(), text: "x".repeat(PART * 2), at: t0 };
+        for n in 0..5 {
+            recent_keep(&recent, read(n));
+        }
+        // At most four: the oldest went.
+        assert!(recent_find(&recent, "https://example.org/0", t0).is_none());
+        assert!(recent_find(&recent, "https://example.org/4", t0).is_some());
+        // After ten minutes all are gone.
+        assert!(recent_find(&recent, "https://example.org/4", t0 + RECENT_FOR).is_none());
+        assert!(recent.lock().unwrap().is_empty());
     }
 
     #[test]

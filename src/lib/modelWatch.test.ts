@@ -1,7 +1,9 @@
 // Mindbench: desktop app for the Lumo Code coding agent.
 // Copyright (C) 2026 wwoutt. Licensed under the GNU GPL v3 or later; see LICENSE.
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("./bridge", () => ({ call: vi.fn() }));
 import { switchReason } from "./fallback";
 import { daysLeft, forgetGone, isGone, modelWatch, noteGone, replacementFor } from "./modelWatch";
 
@@ -82,5 +84,34 @@ describe("a replacement", () => {
   it("works for Gemini's and Groq's names", () => {
     expect(replacementFor({ provider: "gemini", model: "gemini-3.5-flash" }, ["gemini-4-hydrogen", "gemini-3.7-flash", "gemini-3.7-pro"], now)).toBe("gemini-3.7-flash");
     expect(replacementFor({ provider: "groq", model: "qwen/qwen3.6-27b" }, ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"], now)).toBe("qwen/qwen3.8-27b");
+  });
+});
+
+describe("fetching end dates", () => {
+  it("only when an OpenRouter or Gemini AI is in use", async () => {
+    const { call } = await import("./bridge");
+    const { refreshEndings } = await import("./modelWatch");
+    vi.mocked(call).mockClear();
+    vi.mocked(call).mockResolvedValue({ "a/b:free": "2027-01-01" } as never);
+    await refreshEndings([{ provider: "lumo" }, { provider: "ollama" }], true);
+    expect(call).not.toHaveBeenCalled();
+    await refreshEndings([{ provider: "lumo" }, { provider: "gemini" }], true);
+    expect(call).toHaveBeenCalledWith("model_endings");
+  });
+});
+
+describe("how often end dates are fetched", () => {
+  it("at most once a week", async () => {
+    const { call } = await import("./bridge");
+    const { refreshEndings } = await import("./modelWatch");
+    vi.mocked(call).mockClear();
+    vi.mocked(call).mockResolvedValue({} as never);
+    const uses = [{ provider: "openrouter" }];
+    modelWatch.endingsAt = Date.now() - 6 * 86_400_000;
+    await refreshEndings(uses);
+    expect(call).not.toHaveBeenCalled();
+    modelWatch.endingsAt = Date.now() - 8 * 86_400_000;
+    await refreshEndings(uses);
+    expect(call).toHaveBeenCalledWith("model_endings");
   });
 });

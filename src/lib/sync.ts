@@ -15,6 +15,7 @@ import { projects, saveSettings, settings, type Settings } from "./settings";
 import { agents, restartAll, turnHooks, type SessionView } from "./agent";
 import { modelLists } from "./ai";
 import { t } from "./i18n";
+import { randomId } from "./id";
 import { mirrorRemote } from "./remote";
 import { roundEvery } from "./pace";
 import { syncMemory } from "./memory";
@@ -198,8 +199,7 @@ const heartbeats = new Map<string, ReturnType<typeof setInterval>>();
 export async function deviceName(): Promise<string> {
   if (!settings.deviceName.trim()) {
     const base = await call<string>("device_name").catch(() => "computer");
-    const tag = [...crypto.getRandomValues(new Uint8Array(2))].map((b) => b.toString(16).padStart(2, "0")).join("");
-    settings.deviceName = `${base.slice(0, 34)}-${tag}`; // names are cut at 40
+    settings.deviceName = `${base.slice(0, 34)}-${randomId(2)}`; // names are cut at 40
     saveSettings();
   }
   return settings.deviceName.trim();

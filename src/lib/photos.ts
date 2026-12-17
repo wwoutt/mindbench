@@ -31,6 +31,14 @@ export async function photoOf(image: Blob): Promise<{ full: string; thumb: strin
   return { full: await shrink(image, PHOTO_MAX), thumb: await shrink(image, THUMB_MAX, 0.7) };
 }
 
+/** A `data:image/…;base64,…` address as a Blob (fetch may not read data: addresses
+ *  under the app's Content-Security-Policy). */
+export function blobOfUrl(url: string): Blob {
+  const m = /^data:([^;,]+);base64,(.*)$/s.exec(url);
+  if (!m) throw new Error("not a data address");
+  return blobOf(m[2], m[1]);
+}
+
 /** Base64 image data (an attachment) as a Blob. */
 export function blobOf(base64: string, mimeType: string): Blob {
   const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));

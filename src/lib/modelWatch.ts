@@ -77,9 +77,16 @@ export function daysLeft(e: Entry, now = new Date()): number | null {
   return Math.round((Date.parse(end) - Date.parse(today(now))) / 86_400_000);
 }
 
-/** Fetches OpenRouter's end dates, at most every 12 hours. */
-export async function refreshEndings(force = false): Promise<void> {
-  if (!force && Date.now() - modelWatch.endingsAt < 12 * 3_600_000) return;
+/** The AIs whose end dates come from OpenRouter's list (Gemini: Google's models of
+ *  the same name there). */
+const DATED = new Set(["openrouter", "gemini"]);
+
+/** Fetches OpenRouter's end dates, at most once a week (OpenRouter announces them
+ *  weeks ahead), and only when one of
+ *  `uses` (the AIs in use) is an AI they are for: others never contact OpenRouter. */
+export async function refreshEndings(uses: { provider: string }[], force = false): Promise<void> {
+  if (!uses.some((e) => DATED.has(e.provider))) return;
+  if (!force && Date.now() - modelWatch.endingsAt < 7 * 86_400_000) return;
   try {
     modelWatch.endings = await call<Record<string, string>>("model_endings");
     modelWatch.endingsAt = Date.now();

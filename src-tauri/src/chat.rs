@@ -400,7 +400,13 @@ fn request_body(model: &str, messages: &[ChatMessage], tools: Option<&Value>) ->
 fn refusal(error: String, with_tools: bool, with_images: bool) -> String {
     let error = tools_error(error, with_tools);
     let lower = error.to_lowercase();
+    // A gone model whose name says what it reads ("llama-3.2-11b-vision-preview has
+    // been decommissioned") is gone, not blind: the app remembers and skips it.
+    let gone = ["decommission", "deprecated", "retired", "does not exist", "not found", "no longer", "not a valid model"]
+        .iter()
+        .any(|w| lower.contains(w));
     let no_images = with_images
+        && !gone
         && !error.starts_with("model-no-")
         && ["image input", "support image", "support images", "image_url", "vision", "multimodal", "multi-modal", "content must be a string", "only text", "unsupported content type"]
             .iter()
@@ -699,6 +705,13 @@ mod tests {
         assert!(!refusal(groq, false, false).starts_with("model-no-images"));
         let openrouter = http_error(404, r#"{"error":{"message":"No endpoints found that support image input"}}"#);
         assert!(refusal(openrouter, true, true).starts_with("model-no-images: "));
+        // Gone, with "vision" or "multimodal" only in its name: stays a gone model.
+        for gone in [
+            http_error(400, r#"{"error":{"message":"The model `llama-3.2-11b-vision-preview` has been decommissioned and is no longer supported.","code":"model_decommissioned"}}"#),
+            http_error(404, r#"{"error":{"message":"models/gemini-2.0-flash-multimodal-live is not found for API version v1beta"}}"#),
+        ] {
+            assert!(!refusal(gone, false, true).starts_with("model-no-images"));
+        }
     }
 
     #[test]

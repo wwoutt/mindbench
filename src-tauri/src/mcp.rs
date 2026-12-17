@@ -782,6 +782,7 @@ async fn connect(name: &str, cfg: &Value) -> Result<Conn, String> {
 }
 
 static CONNS: LazyLock<Mutex<HashMap<String, Arc<Conn>>>> = LazyLock::new(Default::default);
+static STARTING: LazyLock<Mutex<HashMap<String, Arc<tauri::async_runtime::Mutex<()>>>>> = LazyLock::new(Default::default);
 
 fn forget(name: &str) {
     CONNS.lock().unwrap().remove(name);
@@ -790,8 +791,16 @@ fn forget(name: &str) {
 /// The connection to this server, started when there's none yet (or its settings
 /// changed, or it stopped).
 async fn conn_for(name: &str, cfg: &Value) -> Result<Arc<Conn>, String> {
-    if let Some(c) = CONNS.lock().unwrap().get(name).filter(|c| c.alive() && c.settings == cfg.to_string()) {
-        return Ok(c.clone());
+    let ready = || CONNS.lock().unwrap().get(name).filter(|c| c.alive() && c.settings == cfg.to_string()).cloned();
+    if let Some(c) = ready() {
+        return Ok(c);
+    }
+    // One start per server at a time: two chats asking at once share the one that
+    // starts first, instead of starting the program twice.
+    let gate = STARTING.lock().unwrap().entry(name.to_string()).or_default().clone();
+    let _turn = gate.lock().await;
+    if let Some(c) = ready() {
+        return Ok(c);
     }
     let c = Arc::new(connect(name, cfg).await?);
     CONNS.lock().unwrap().insert(name.to_string(), c.clone());
@@ -1337,6 +1346,18 @@ mod tests {
         let saved = std::fs::read_to_string(dir.join("mcp.json")).unwrap();
         assert!(saved.contains("${secret:test_token}") && !saved.contains("t0ken"), "{saved}");
         assert_eq!(add("new", "", "x", &[], &[]), Err("mcp-name-taken".to_string()));
+
+        // Two chats at once, server not running yet: it starts once.
+        let both = rt(async {
+            let start = || {
+                let cfg = server_cfg("new").unwrap();
+                tauri::async_runtime::spawn(async move { conn_for("new", &cfg).await })
+            };
+            let (a, b) = (start(), start());
+            (a.await.unwrap().unwrap(), b.await.unwrap().unwrap())
+        });
+        assert!(Arc::ptr_eq(&both.0, &both.1));
+        drop(both);
 
         let all = rt(tools()).unwrap();
         assert!(all.errors.is_empty(), "{:?}", all.errors.iter().map(|e| &e.error).collect::<Vec<_>>());

@@ -1,6 +1,6 @@
 <!-- Mindbench. Copyright (C) 2026 wwoutt. GPL-3.0-or-later. -->
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { call } from "../lib/bridge";
 import { loadModels, modelLists, providerInfo, setupProblem } from "../lib/ai";
 import { NEEDS_MODEL, PROVIDER_NAMES } from "../lib/fallback";
@@ -22,8 +22,15 @@ onMounted(async () => {
   lumoProvider.value = (await call<{ provider: string | null }>("lumo_config").catch(() => ({ provider: null }))).provider ?? "";
   // The model lists of every AI in the chain, for the model fields.
   for (const p of new Set([settings.provider, ...settings.backups.map((b) => b.provider)])) void loadModels(p);
-  void refreshEndings();
 });
+
+// End dates for the models of the chain (ModelFate), also right after adding an
+// OpenRouter or Gemini AI here.
+watch(
+  () => [settings.provider, ...settings.backups.map((b) => b.provider)].join(),
+  () => void refreshEndings([settings, ...settings.backups]),
+  { immediate: true },
+);
 
 function name(p: string): string {
   return p ? (PROVIDER_NAMES[p] ?? p) : t("lumoSetting") + (lumoProvider.value ? ` (${lumoProvider.value})` : "");

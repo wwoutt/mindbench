@@ -8,6 +8,7 @@
 
 import { reactive, watch } from "vue";
 import { call } from "./bridge";
+import { randomId } from "./id";
 
 export interface Fact {
   id: string;
@@ -48,7 +49,6 @@ watch(
   { deep: true },
 );
 
-const newId = () => [...crypto.getRandomValues(new Uint8Array(4))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /** The facts in use (not forgotten). */
@@ -61,7 +61,7 @@ export function remember(text: string): Fact | "empty" | "full" | "known" {
   const known = facts().find((f) => same(f.text, clean));
   if (known) return "known";
   if (facts().length >= MAX_FACTS) return "full";
-  const f = { id: newId(), text: clean, ts: Date.now() };
+  const f = { id: randomId(4), text: clean, ts: Date.now() };
   memory.facts.push(f);
   memory.dirty = true;
   return f;
@@ -75,12 +75,22 @@ export function forget(id: string): boolean {
   return true;
 }
 
-/** For the AI's instructions; "" when memory is off or empty. */
-export function memoryPrompt(tools: boolean): string {
+/** For the AI's instructions; "" when memory is off or empty. At most `maxChars`
+ *  long: the newest facts first, then how many older ones were left out. */
+export function memoryPrompt(tools: boolean, maxChars = 6_000): string {
   if (!memory.on) return "";
   const list = facts();
   if (!list.length && !tools) return "";
-  const lines = list.map((f) => `- [${f.id}] ${f.text}`).join("\n");
+  const kept: string[] = [];
+  let used = 400;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const line = `- [${list[i].id}] ${list[i].text}`;
+    if (used + line.length + 1 > maxChars) break;
+    kept.unshift(line);
+    used += line.length + 1;
+  }
+  const left = list.length - kept.length;
+  const lines = kept.join("\n") + (left ? `\n(${left} older facts left out for lack of room)` : "");
   const how = tools
     ? "\nWhen the user tells you something lasting about themselves that will help in later conversations (or asks you to remember something), save it with the remember tool; remove a fact that is wrong or that they want gone with forget. Never save passwords, keys or other secrets."
     : "";

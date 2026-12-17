@@ -11,8 +11,9 @@
 import { reactive, watch } from "vue";
 import { call, on } from "../lib/bridge";
 import { aiLabel, switchReason, type AiEntry } from "../lib/fallback";
-import { isGone, noteGone } from "../lib/modelWatch";
+import { daysLeft, isGone, noteGone, refreshEndings } from "../lib/modelWatch";
 import { t } from "../lib/i18n";
+import { randomId } from "../lib/id";
 import { budget, fit, squeeze, summaryRequest, totalTokens, turnStart } from "../lib/context";
 import type { ApiMessage } from "../lib/direct";
 import { memoryPrompt, syncMemory } from "../lib/memory";
@@ -116,7 +117,6 @@ watch(
   { deep: true },
 );
 
-const randomId = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 export function newChat(): PhoneChat {
   const c: PhoneChat = { id: randomId(), title: "", updated: Date.now(), messages: [] };
@@ -205,6 +205,13 @@ export async function send(
       phone.records.push({ id: `${chat.id}:${chat.messages.length}`, ts: Date.now(), provider: ai.provider, model: ai.model, input: done.input, output: done.output });
       chat.updated = Date.now();
       Object.assign(reply, { provider: ai.provider, model: done.model || ai.model });
+      // A model that goes away soon (OpenRouter's end dates): said once a day.
+      const left = daysLeft(ai);
+      const warned = `${key(ai)}\n${new Date().toDateString()}`;
+      if (left !== null && left <= 14 && !endWarned.has(warned)) {
+        endWarned.add(warned);
+        chat.messages.push({ role: "notice", content: `${t("aiEnding", { ai: label, days: left })}. ${t("mobileEndingHint")}` });
+      }
       return { text: reply.content, provider: ai.provider, model: done.model || ai.model, input: done.input, output: done.output };
     } catch (e) {
       const msg = String(e);
@@ -237,6 +244,11 @@ export async function send(
   }
 }
 
+const endWarned = new Set<string>();
+
+/** At the start: which free models are going away (modelWatch.ts), at most once a week. */
+export const watchModels = () => refreshEndings(phone.chain);
+
 export function stop(chat: PhoneChat) {
   const id = phone.busy[chat.id];
   if (id) void call("chat_cancel", { id });
@@ -267,6 +279,7 @@ export async function pullFromComputer(passphrase?: string, addAis = true): Prom
       phone.chain.push(e);
       added++;
     }
+  if (added) void watchModels();
   return added;
 }
 

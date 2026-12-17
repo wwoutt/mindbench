@@ -13,9 +13,15 @@ import { freeLimits } from "./freeAis";
 /** Roughly how many tokens a text is (about four characters a token). */
 export const tokensOf = (text: string) => Math.ceil(text.length / 4);
 
-/** Tokens of one message, its tool calls included, plus a little for the wrapping. */
+/** What an image costs an AI, roughly (Gemini: 258 a tile, OpenAI: up to ~1,100 for
+ *  a large photo): on the safe side. */
+export const IMAGE_TOKENS = 1_000;
+
+/** Tokens of one message, its tool calls and images included, plus a little for the
+ *  wrapping. */
 export function messageTokens(m: ApiMessage): number {
   let n = 4 + tokensOf(m.content ?? "");
+  if (m.role === "user") n += (m.images?.length ?? 0) * IMAGE_TOKENS + tokensOf(m.extra ?? "");
   if (m.role === "assistant") for (const tc of m.tool_calls ?? []) n += 8 + tokensOf(tc.name) + tokensOf(tc.arguments);
   return n;
 }

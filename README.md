@@ -192,6 +192,11 @@ Code, without Lumo Code.
   under its card. It runs in a closed-off frame: its own origin, no access to
   Mindbench or your files, and only the network addresses the server names. It can
   call the server's tools for it, after you allow it.
+- **Small AIs**: tool descriptions go with every request. When all MCP tools together
+  take more than half of what an AI takes per request (a Home Assistant server has
+  dozens of tools; Groq's free models take about 8,000 tokens a minute), that AI gets
+  no MCP tools and the conversation says so once. Use an AI with more room for them
+  (Gemini, OpenRouter) or switch off the servers you don't need.
 - **Not yet**: servers that sign in through the browser (OAuth; use a token in a header
   instead), a server asking you something during a call, images from a tool for the AI,
   and the phone app.
@@ -202,12 +207,17 @@ What Lumo Code and Lumo 2.0 do themselves, Mindbench's own engine now does too, 
 any AI that can use tools (in Chat and in Code):
 
 - **Web pages and searching**: the AI may read a web page (`web_fetch`, as plain text,
-  long pages in parts) and search the web (`web_search`). Searching goes through
+  long pages in parts; the parts after the first come from memory for ten minutes,
+  without downloading the page again) and search the web (`web_search`). Searching goes through
   DuckDuckGo without a key; with a Brave Search key (Settings) through Brave's API,
   which doesn't refuse after many searches. Addresses on this computer or your home
   network (localhost, 192.168.x, 10.x, …) are never read, also not after a redirect,
-  so a web page can't make the AI read your router or NAS. Off: **Settings → In the
-  own engine, let the AI read web pages and search the web**.
+  so a web page can't make the AI read your router or NAS. Once the AI has read text
+  from the web or an MCP server in a turn, it asks you before opening an address that
+  you didn't give and that appears nowhere in the conversation (a page could tell it to
+  send your data somewhere in an address), and before remembering or forgetting
+  anything. Off: **Settings → In the own engine, let the AI read web pages and search
+  the web**.
 - **Skills**: the skills Mindbench lists (see [Claude skills](#claude-skills)) go to the
   AI by name and description; it loads one with its `skill` tool when a task fits,
   and can read the skill's other files too (only those). Picking a skill from the `/`
@@ -218,10 +228,14 @@ any AI that can use tools (in Chat and in Code):
   a step in the conversation) and removes one with `forget`. **Settings → Memory**
   lists them; add, remove or switch memory off there. With sync and a passphrase the
   facts go to your other devices in `mindbench-memory.enc`, encrypted like the shared
-  settings; devices merge them fact by fact. At most 100 facts.
+  settings; devices merge them fact by fact. At most 100 facts. An AI with little
+  room per request (Groq's free models) gets the newest facts and the skills that fit
+  in a tenth of a request each; the rest by name or not at all.
 - **Photos**: attach an image (📎) in a conversation with the own engine. On the phone,
   📷 takes a photo with the camera and 🖼 picks one or more (up to 4) from the gallery;
-  photos are made smaller first (1600 pixels) and a small copy stays in the chat. An AI
+  photos are made smaller first (1600 pixels) and a small copy stays in the chat. On
+  the computer too, a photo goes at 1600 pixels only with the question it came with
+  (and that turn's tool steps); later requests get a small copy (384 pixels). An AI
   that can't read images is skipped for that question (free ones that can: Gemini,
   OpenRouter's `…-vl` and Gemma models); later questions in the same chat still go to
   it, without the photos. Photos aren't saved in the conversation's file or synced.
@@ -291,7 +305,8 @@ Mindbench moves on when:
 **Models that come and go.** Free models especially come and go. A model the provider says is gone is remembered
 (on this device) and skipped from then on, so the chain doesn't run into the same
 error every turn. OpenRouter publishes the day it stops offering a model; Mindbench
-fetches those dates (OpenRouter's model list, no key needed, at most twice a day) and
+fetches those dates (OpenRouter's model list, no key needed, at most once a week, and
+only when an OpenRouter or Gemini AI is in your chain) and
 uses them for Google's models of the same name with Gemini too. A model past its date
 counts as gone; from two weeks before, a note after an answer says when it goes.
 
@@ -300,8 +315,9 @@ or isn't in the provider's list any more says so, with a replacement to switch t
 one click (then **Save**): the same cost (a free one for a free one), the same maker
 and family where there is one, OpenRouter's `~…-latest` names first (they follow the
 newest model of a family by themselves), and never one that is gone or stops within a
-month itself. **Try it again anyway** forgets that a model was gone. The phone skips
-gone models too; it doesn't show them in its settings yet.
+month itself. **Try it again anyway** forgets that a model was gone. The phone fetches
+the end dates too, skips gone models and says in a chat when its model goes away
+within two weeks; it doesn't show them in its settings yet.
 
 Lumo Code itself waits and tries again up to 10 times when an AI is rate limited.
 Mindbench doesn't wait when the reason is used-up tokens or credits, or when the

@@ -258,7 +258,7 @@ async function retry() {
 onMounted(async () => {
   window.addEventListener("keydown", onKey);
   startUpdateChecks();
-  void refreshEndings();
+  void refreshEndings([settings, ...settings.backups]);
   keepServerAddresses();
   keepGuard();
   lumoFound.value = await call<string | null>("lumo_path", { lumo: settings.lumoPath || null });

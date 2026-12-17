@@ -108,3 +108,19 @@ describe("photos", () => {
     expect(asked.map((a) => a.messages.some((m) => m.images))).toEqual([true, false]);
   });
 });
+
+describe("models that go away", () => {
+  it("says once a day that the model stops soon", async () => {
+    const { modelWatch } = await import("../lib/modelWatch");
+    const soon = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10);
+    modelWatch.endings = { "z-ai/glm-5.2:free": soon };
+    phone.chain = [{ provider: "openrouter", model: "z-ai/glm-5.2:free" }];
+    vi.mocked(call).mockImplementation(async (cmd: string, args?: any) => (cmd === "chat_send" ? ({ model: args.model, input: 1, output: 1 } as never) : (undefined as never)));
+    const chat = { id: "e1", title: "", updated: 0, messages: [] as { role: string; content: string }[] };
+    await send(chat as never, "Hoi");
+    await send(chat as never, "Nog eens");
+    const notices = chat.messages.filter((m) => m.role === "notice");
+    expect(notices.length).toBe(1);
+    expect(notices[0].content).toContain("aiEnding");
+  });
+});

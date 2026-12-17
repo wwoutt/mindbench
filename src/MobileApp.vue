@@ -14,6 +14,7 @@ import { allRecords, limitState } from "./lib/limits";
 import {
   browseComputer, catchUp, chatOf, deleteChat, freshen, remoteState, shareChat, newChat, openComputer as openRemote, phone, PHONE_PROVIDERS, pullFromComputer, searchComputer, send, sendToComputer, startPulling, stop, urlFor,
   type ComputerHit, type PhoneChat,
+  watchModels,
 } from "./mobile/phone";
 import type { Remote } from "./lib/sync";
 import Markdown from "./components/Markdown.vue";
@@ -83,6 +84,7 @@ function goBack() {
 }
 let backButton: { unregister: () => Promise<void> } | null = null;
 onMounted(() => {
+  void watchModels();
   // Only in the app itself: in a browser during development there is no back button.
   onBackButtonPress(goBack).then((l) => (backButton = l), () => {});
 });

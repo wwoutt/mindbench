@@ -83,11 +83,26 @@ export function builtinSpecs(skills: SkillInfo[], web: boolean): ToolSpec[] {
   return [...(skills.length ? [SKILL_SPEC] : []), ...(web ? WEB_SPECS : []), ...(memory.on ? MEMORY_SPECS : [])];
 }
 
-/** The list of skills for the instructions (names and what each is for). */
-export function skillsPrompt(skills: SkillInfo[]): string {
+/** The list of skills for the instructions (names and what each is for), at most
+ *  `maxChars` long: past that only names, and past that only how many more. */
+export function skillsPrompt(skills: SkillInfo[], maxChars = 6_000): string {
   if (!skills.length) return "";
-  const lines = skills.slice(0, 80).map((s) => `- ${s.name}: ${(s.description || "").slice(0, 300)}`);
-  return `The user's skills. When a task fits one, load it with the ${SKILL_TOOL} tool first and follow it:\n${lines.join("\n")}`;
+  let out = `The user's skills. When a task fits one, load it with the ${SKILL_TOOL} tool first and follow it:`;
+  let i = 0;
+  for (; i < skills.length; i++) {
+    const line = `\n- ${skills[i].name}: ${(skills[i].description || "").replace(/\s+/g, " ").slice(0, 160)}`;
+    if (out.length + line.length > maxChars) break;
+    out += line;
+  }
+  if (i === skills.length) return out;
+  let names = "\nMore skills (by name):";
+  for (; i < skills.length; i++) {
+    const name = ` ${skills[i].name},`;
+    if (out.length + names.length + name.length + 24 > maxChars) break;
+    names += name;
+  }
+  if (names.endsWith(",")) out += names.slice(0, -1);
+  return i < skills.length ? `${out}\n(and ${skills.length - i} more)` : out;
 }
 
 /** A question that starts with "/<skill>" (the / menu): the skill's text, to go

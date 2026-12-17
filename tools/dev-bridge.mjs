@@ -696,8 +696,12 @@ const commands = {
     const lastMsg = messages[messages.length - 1] ?? {};
     if (tools?.length) {
       if (model.includes("notools")) throw new Error("model-no-tools: HTTP 400: `" + model + "` does not support tool use");
-      const m = lastMsg.role === "user" && /^!tool (\S+)\s*(.*)$/s.exec(lastMsg.content ?? "");
-      if (m) return { model, input: 20 * messages.length, output: 10, cancelled: false, finish: "tool_calls", tool_calls: [{ id: "call_" + Date.now(), name: m[1], arguments: m[2] || "{}" }] };
+      // "!tool name {args}" lines: one call per step, in this order, within one turn.
+      const lastUser = messages.findLastIndex((x) => x.role === "user");
+      const steps = [...String(messages[lastUser]?.content ?? "").matchAll(/^!tool (\S+)[ \t]*(.*)$/gm)];
+      const done = messages.slice(lastUser + 1).filter((x) => x.role === "tool").length;
+      const m = steps[done];
+      if (m) return { model, input: 20 * messages.length, output: 10, cancelled: false, finish: "tool_calls", tool_calls: [{ id: "call_" + Date.now(), name: m[1], arguments: (m[2] || "{}").replaceAll("{{DATA}}", "geheim") }] };
       if (lastMsg.role === "tool") {
         const reply = `(nep) Tool-resultaat ontvangen: ${String(lastMsg.content).slice(0, 200)}`;
         emit("chat-delta", { id, text: reply });

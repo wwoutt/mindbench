@@ -27,6 +27,16 @@ describe("memory", () => {
     memory.on = true;
   });
 
+  it("keeps the memory short, newest first", () => {
+    for (let i = 0; i < 40; i++) remember(`Fact number ${i} ${"x".repeat(80)}`);
+    const text = memoryPrompt(false, 1_920);
+    expect(text.length).toBeLessThanOrEqual(1_920 + 120);
+    expect(text).toContain("Fact number 39");
+    expect(text).not.toContain("Fact number 0 ");
+    expect(text).toMatch(/older facts left out/);
+    memory.facts = memory.facts.slice(0, 2);
+  });
+
   it("syncs what changed and takes over the rest", async () => {
     memory.dirty = true;
     const merged = [{ id: "x1", text: "From the other device", ts: 1 }];

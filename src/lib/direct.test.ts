@@ -7,7 +7,8 @@ vi.mock("./i18n", () => ({ t: (k: string) => k }));
 vi.mock("./bridge", () => ({ call: vi.fn(), on: vi.fn() }));
 vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
 
-const { fromLines, newLines } = await import("./direct");
+const { fromLines, knownUrl, newLines, smallerImages, withinBudget } = await import("./direct");
+const { skillsPrompt } = await import("./builtins");
 const { useDirect } = await import("./engineMode");
 
 const ai = { provider: "groq", model: "openai/gpt-oss-120b" };
@@ -77,5 +78,61 @@ describe("choosing the engine", () => {
     ];
     expect(fromLines("n1", "/p", [...base, { kind: "name", body: { name: "Tests" } }]).title).toBe("Tests");
     expect(fromLines("n1", "/p", [...base, { kind: "name", body: { name: "Tests" } }, { kind: "name", body: { name: "-" } }]).title).toBe("Fix the tests");
+  });
+});
+
+describe("what fits a request", () => {
+  const spec = (name: string, words = 20) => ({ type: "function" as const, function: { name, description: "word ".repeat(words), parameters: {} } });
+
+  it("leaves out MCP tools that take more than half of a small AI's room", () => {
+    const base = [spec("fs_read"), spec("skill")];
+    const ha = Array.from({ length: 85 }, (_, i) => spec(`mcp__ha__tool${i}`, 40));
+    // Groq's free gpt-oss-120b: about 4,800 tokens a request.
+    expect(withinBudget(base, ha, 4_800)).toEqual({ tools: base, dropped: 85 });
+    // Gemini: room enough.
+    expect(withinBudget(base, ha, 700_000).tools.length).toBe(87);
+    expect(withinBudget(base, [], 100)).toEqual({ tools: base, dropped: 0 });
+  });
+
+  it("keeps the skills list short, names only past the limit", () => {
+    const skills = Array.from({ length: 80 }, (_, i) => ({ name: `skill-${i}`, description: "Does a thing. ".repeat(30), path: "", scope: "global" }));
+    const text = skillsPrompt(skills, 1_920);
+    expect(text.length).toBeLessThanOrEqual(1_920);
+    expect(text).toContain("- skill-0: ");
+    expect(text).toContain("More skills (by name):");
+    expect(text).toMatch(/\(and \d+ more\)$/);
+    expect(skillsPrompt(skills.slice(0, 2))).not.toContain("more");
+  });
+});
+
+describe("addresses the AI may open without asking", () => {
+  const talk = [
+    { role: "user" as const, content: "Lees https://example.org/docs/ eens" },
+    { role: "tool" as const, tool_call_id: "1", content: "1. Rust\nhttps://www.rust-lang.org/learn\nA language" },
+  ];
+  it("knows the ones the user gave or a tool showed, not made-up ones", () => {
+    expect(knownUrl(talk, "https://example.org/docs/")).toBe(true);
+    expect(knownUrl(talk, "https://example.org/docs")).toBe(true);
+    expect(knownUrl(talk, "https://www.rust-lang.org/learn")).toBe(true);
+    expect(knownUrl(talk, "https://evil.example/?d=SECRET_KEY=abc")).toBe(false);
+    expect(knownUrl(talk, "")).toBe(false);
+  });
+});
+
+describe("photos after their turn", () => {
+  it("are made small once, the new question's stay as they are", async () => {
+    const talk = [
+      { role: "user" as const, content: "Wat is dit?", images: ["data:image/jpeg;base64,FULL"] },
+      { role: "assistant" as const, content: "Een kat." },
+    ];
+    const make = vi.fn(async (src: string) => src.replace("FULL", "SMALL"));
+    await smallerImages(talk, make);
+    await smallerImages(talk, make);
+    expect(talk[0]).toMatchObject({ images: ["data:image/jpeg;base64,SMALL"], small: true });
+    expect(make).toHaveBeenCalledTimes(1);
+    // One that can't be made small stays as it was.
+    const odd = [{ role: "user" as const, content: "?", images: ["data:image/heic;base64,X"] }];
+    await smallerImages(odd, async () => Promise.reject(new Error("no")));
+    expect(odd[0].images).toEqual(["data:image/heic;base64,X"]);
   });
 });

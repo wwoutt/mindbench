@@ -2,7 +2,7 @@
 // Copyright (C) 2026 wwoutt. Licensed under the GNU GPL v3 or later; see LICENSE.
 
 import { describe, expect, it } from "vitest";
-import { budget, contextWindow, fit, squeeze, summaryRequest, tokensOf, totalTokens, turnStart } from "./context";
+import { budget, contextWindow, fit, IMAGE_TOKENS, messageTokens, squeeze, summaryRequest, tokensOf, totalTokens, turnStart } from "./context";
 import type { ApiMessage } from "./direct";
 
 const big = (n: number) => "x".repeat(n);
@@ -88,5 +88,13 @@ describe("making a conversation fit", () => {
     const all = summaryRequest(talk().slice(0, 3), "Eerder: niets.", 100_000)[1].content ?? "";
     expect(all.startsWith("(Summary of what came before)\nEerder: niets.")).toBe(true);
     expect(all).toContain('TOOL CALL read_file {"path":"a.ts"}');
+  });
+});
+
+describe("photos and skills count", () => {
+  it("counts an image and a skill's text that goes along", () => {
+    const plain = messageTokens({ role: "user", content: "Wat is dit?" });
+    expect(messageTokens({ role: "user", content: "Wat is dit?", images: ["data:image/jpeg;base64,AAAA", "data:image/jpeg;base64,BBBB"] })).toBe(plain + 2 * IMAGE_TOKENS);
+    expect(messageTokens({ role: "user", content: "Wat is dit?", extra: "x".repeat(400) })).toBe(plain + 100);
   });
 });

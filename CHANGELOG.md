@@ -3,6 +3,31 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
+## Unreleased
+
+- AIs with little room per request (Groq's free models) work again with many MCP
+  tools, skills or remembered facts: MCP tools that don't fit are left out for that AI
+  (the conversation says so), and skills and memory get at most a tenth of a request.
+- Two conversations asking the same MCP server at once start it once, not twice.
+- Web pages come without their menus, also when a menu holds icons or another menu;
+  before, part of the menu text stayed in what the AI read.
+- A model that is gone, with "vision" or "multimodal" in its name, is now remembered
+  as gone and skipped, instead of being taken for an AI that can't read photos.
+- A long web page that the AI reads in parts is downloaded once: the next parts come
+  from memory (for ten minutes).
+- Mindbench only contacts openrouter.ai for end dates when an OpenRouter or Gemini AI
+  is in your chain (on the computer and the phone), and at most once a week instead
+  of twice a day.
+- The phone fetches OpenRouter's end dates too: it skips a model past its date and
+  says in a chat, once a day, when its model goes away within two weeks.
+- A photo in a conversation with the own engine goes at full size only with its own
+  question; after that a small copy, about nine times less to send each request.
+  Photos and a skill's text now count when Mindbench checks that a request fits.
+- After reading text from the web or an MCP server, the AI asks before opening an
+  address that appears nowhere in the conversation, and before remembering or
+  forgetting something: a page can no longer make it send your data away or plant a
+  lasting instruction without you seeing it.
+
 ## 0.9.0
 
 - Photos on the phone: 📷 takes one with the camera, 🖼 picks up to four from the

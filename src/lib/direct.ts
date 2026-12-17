@@ -17,12 +17,13 @@ import type { AiEntry } from "./fallback";
 import type { UseRecord } from "./limits";
 import { RpcError } from "./rpc";
 import { settings } from "./settings";
-import { blobOf, PHOTO_MAX, shrink } from "./photos";
-import { builtinSpecs, isBuiltin, runBuiltin, skillsPrompt, withSkill, type SkillInfo } from "./builtins";
+import { blobOf, blobOfUrl, PHOTO_MAX, shrink, THUMB_MAX } from "./photos";
+import { builtinSpecs, FORGET, isBuiltin, REMEMBER, runBuiltin, skillsPrompt, WEB_FETCH, WEB_SEARCH, withSkill, type SkillInfo } from "./builtins";
 import { memory, memoryPrompt } from "./memory";
 import { isMcp, mcpError, mcpSpecs, mcpTool, mcpTools, type McpApp, type McpCallOut, type McpTool } from "./mcp";
 import { CHANGES, COMMAND_TOOL, type ProjectContext, describeTool, isMode, MAX_STEPS, MODES, modeOption, parseArgs, REFUSED_PLAN, REFUSED_USER, systemPrompt, toolsFor, type Mode } from "./engine";
 import { t } from "./i18n";
+import { randomId } from "./id";
 import { guardCheck } from "./guard";
 import { budget, fit, squeeze, summaryRequest, tokensOf, totalTokens, turnStart } from "./context";
 import { limitState } from "./limits";
@@ -42,7 +43,7 @@ export interface ToolCall {
 
 /** A message for chat_send (chat.rs ChatMessage), tool calls and results included. */
 export type ApiMessage =
-  | { role: "system" | "user"; content: string; images?: string[]; extra?: string }
+  | { role: "system" | "user"; content: string; images?: string[]; extra?: string; small?: boolean }
   | { role: "assistant"; content?: string; tool_calls?: ToolCall[] }
   | { role: "tool"; tool_call_id: string; content: string; diff?: Diff };
 
@@ -87,6 +88,9 @@ interface DirectChat {
   mode?: Mode;
   /** Code in ask mode: the user chose "always in this conversation". */
   allowEdits?: boolean;
+  /** This turn brought in text from the web or an MCP server, which may hold
+   *  instructions for the AI: then remembering and reading new addresses ask first. */
+  tainted?: boolean;
   /** The turns before message `upto`, summed up (context.ts): requests send the
    *  summary instead of them. The chat still shows everything. */
   summary?: { text: string; upto: number };
@@ -215,7 +219,6 @@ export function fromLines(id: string, cwd: string, lines: Line[]): Omit<DirectCh
   return c;
 }
 
-const randomId = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 // Pieces of replies coming in, by request id (chat.rs "chat-delta"), and of a
 // running command's output (engine.rs "engine-output").
@@ -233,6 +236,17 @@ async function promptImages(blocks: { type: string; data?: string; mimeType?: st
   for (const b of blocks)
     if (b.type === "image" && b.data && b.mimeType) out.push(await shrink(blobOf(b.data, b.mimeType), PHOTO_MAX).catch(() => `data:${b.mimeType};base64,${b.data}`));
   return out;
+}
+
+/** Photos of earlier questions, made small (photos.ts THUMB_MAX): a photo goes with
+ *  every request of the turn it was asked in at full size, and after that small, so
+ *  ten more steps don't send it ten more times at 1600 pixels. */
+export async function smallerImages(messages: ApiMessage[], make = (src: string) => shrink(blobOfUrl(src), THUMB_MAX, 0.7)): Promise<void> {
+  for (const m of messages) {
+    if (m.role !== "user" || !m.images?.length || m.small) continue;
+    m.images = await Promise.all(m.images.map((src) => make(src).catch(() => src)));
+    m.small = true;
+  }
 }
 
 /** The text of a prompt: its text blocks and the text of attached files. */
@@ -253,6 +267,25 @@ type Handlers = {
 };
 
 /** A tool's result in the chat, as ACP's tool_call_update has it. */
+/** Whether `url` appears in the conversation already: in what the user wrote or in
+ *  a tool's result (a search hit, a link on a page read). One the AI put together
+ *  itself, e.g. with data in it, doesn't. */
+export function knownUrl(messages: ApiMessage[], url: string): boolean {
+  const u = url.trim();
+  if (!u) return false;
+  const forms = [u, u.replace(/\/$/, "")];
+  return messages.some((m) => (m.role === "user" || m.role === "tool") && forms.some((f) => f.length > 8 && (m.content ?? "").includes(f)));
+}
+
+/** The tools for a request: `base` always, the MCP tools only when all of them
+ *  together take at most half of what the AI takes in one request (a Home
+ *  Assistant server alone can have 85 tools, more than Groq's free 8,000 tokens a
+ *  minute). `dropped`: how many MCP tools were left out. */
+export function withinBudget(base: ToolSpec[], mcp: ToolSpec[], size: number): { tools: ToolSpec[]; dropped: number } {
+  if (!mcp.length || tokensOf(JSON.stringify([...base, ...mcp])) <= size / 2) return { tools: [...base, ...mcp], dropped: 0 };
+  return { tools: base, dropped: mcp.length };
+}
+
 const toolResult = (text: string, diff?: Diff) => [
   ...(diff ? [{ type: "diff", ...diff }] : []),
   { type: "content", content: { type: "text", text } },
@@ -260,10 +293,10 @@ const toolResult = (text: string, diff?: Diff) => [
 /** A message as the API takes it: without the diff kept for the chat. */
 const forApi = (m: ApiMessage): ApiMessage => {
   if (m.role === "tool" && m.diff) return { role: "tool", tool_call_id: m.tool_call_id, content: m.content };
-  // A skill picked from the / menu (builtins.ts withSkill): sent, not kept in the file.
-  if (m.role === "user" && m.extra) {
-    const { extra, ...rest } = m;
-    return { ...rest, content: `${m.content}\n\n${extra}` };
+  if (m.role === "user" && (m.extra || m.small)) {
+    const { extra, small: _small, ...rest } = m;
+    // A skill picked from the / menu (builtins.ts withSkill): sent, not kept in the file.
+    return extra ? { ...rest, content: `${m.content}\n\n${extra}` } : rest;
   }
   return m;
 };
@@ -442,7 +475,7 @@ export class DirectPeer {
     try {
       if ("error" in parsed) out = `error: ${parsed.error}`;
       else if (isMcp(tc.name)) ({ text: out, app } = await this.mcpCall(c, tc, parsed.args, mode));
-      else if (isBuiltin(tc.name)) out = await runBuiltin(c.cwd, tc.name, parsed.args);
+      else if (isBuiltin(tc.name)) out = (await this.mayUseBuiltin(c, tc, parsed.args, mode)) ? await runBuiltin(c.cwd, tc.name, parsed.args) : REFUSED_USER;
       else if ((CHANGES.has(tc.name) || tc.name === COMMAND_TOOL.function.name) && mode === "plan") out = REFUSED_PLAN;
       else if (tc.name === COMMAND_TOOL.function.name) out = await this.command(c, tc, parsed.args, mode);
       else if (CHANGES.has(tc.name) && mode === "ask" && !c.allowEdits && !(await this.mayChange(c, tc, parsed.args, (await tool(true)).diff)))
@@ -451,6 +484,7 @@ export class DirectPeer {
     } catch (e) {
       out = `error: ${String((e as Error)?.message ?? e)}`;
     }
+    if (isMcp(tc.name) || tc.name === WEB_FETCH || tc.name === WEB_SEARCH) c.tainted = true;
     const keep = diff && (diff.oldText?.length ?? 0) + diff.newText.length <= KEEP_DIFF ? diff : undefined;
     c.messages.push({ role: "tool", tool_call_id: tc.id, content: out, ...(keep ? { diff: keep } : {}) });
     this.update(c.id, {
@@ -480,13 +514,40 @@ export class DirectPeer {
     return { text: r.text || "(no output)", app: r.app ?? undefined };
   }
 
+  /** After text from the web or an MCP server came in this turn (which may tell the
+   *  AI to send your data somewhere, or to remember something for good), asks before
+   *  remembering or forgetting and before reading an address that appeared nowhere in
+   *  the conversation. "Always" here: for the rest of this turn. */
+  private async mayUseBuiltin(c: DirectChat, tc: ToolCall, args: Record<string, unknown>, mode: Mode): Promise<boolean> {
+    if (mode === "yolo" || !c.tainted) return true;
+    const asks = tc.name === REMEMBER || tc.name === FORGET || (tc.name === WEB_FETCH && !knownUrl(c.messages, String(args.url ?? "")));
+    if (!asks) return true;
+    const chosen = await this.askUser(c, tc, args, "other", toolResult(t(tc.name === WEB_FETCH ? "webAskWhy" : "memoryAskWhy")), t("builtinAllowTurn"));
+    if (chosen === "always") c.tainted = false;
+    return chosen !== null;
+  }
+
+  /** How many tokens one request to this AI may hold (context.ts). */
+  private size(): number {
+    const model = this.ai.model.trim();
+    return budget(this.ai.provider, model, limitState(this.ai.provider, model)?.limit.tpm ?? null);
+  }
+
   /** The tools this conversation's AI gets now: the engine's (Code) and the MCP
-   *  servers' (Chat and Code; in plan mode only the ones that only read). */
+   *  servers' (Chat and Code; in plan mode only the ones that only read). MCP tools
+   *  that don't fit this AI are left out, said once (`withinBudget`). */
   private specs(c: DirectChat): ToolSpec[] | null {
     const mode = modeOf(c);
     const mcp = this.noTools.has(c.id) ? [] : (this.mcp.get(c.id) ?? []).filter((x) => mode !== "plan" || x.readOnly);
     const extra = this.noTools.has(c.id) ? [] : builtinSpecs(this.skills.get(c.id) ?? [], settings.webTools);
-    const all = [...(this.tools ? toolsFor(mode) : []), ...extra, ...mcpSpecs(mcp)];
+    const { tools: all, dropped } = withinBudget([...(this.tools ? toolsFor(mode) : []), ...extra], mcpSpecs(mcp), this.size());
+    if (dropped) {
+      const seen = `${c.id}\ntoo many tools\n${this.ai.provider}/${this.ai.model.trim()}`;
+      if (!this.warned.has(seen)) {
+        this.warned.add(seen);
+        this.update(c.id, { sessionUpdate: "notice", severity: "warning", title: t("mcpTooMany", { n: dropped, ai: aiLabel(this.ai, t("lumoSetting")) }), description: t("mcpTooManyHint") });
+      }
+    }
     return all.length ? all : null;
   }
 
@@ -560,9 +621,11 @@ export class DirectPeer {
       const head: ApiMessage[] = [];
       // Project instructions get at most a fifth of the request (in characters).
       if (this.tools) head.push({ role: "system", content: systemPrompt(c.cwd, modeOf(c), this.project.get(c.id), settings.guard, Math.min(16_000, size * 0.8)) });
-      const remembered = memoryPrompt(!this.noTools.has(c.id) && memory.on);
+      // Memory and skills get at most a tenth of the request each (in characters).
+      const share = Math.min(6_000, Math.floor(size * 0.4));
+      const remembered = memoryPrompt(!this.noTools.has(c.id) && memory.on, share);
       if (remembered) head.push({ role: "system", content: remembered });
-      const skills = this.noTools.has(c.id) ? "" : skillsPrompt(this.skills.get(c.id) ?? []);
+      const skills = this.noTools.has(c.id) ? "" : skillsPrompt(this.skills.get(c.id) ?? [], share);
       if (skills) head.push({ role: "system", content: skills });
       if (c.summary) head.push({ role: "system", content: `Summary of the earlier part of this conversation:\n${c.summary.text}` });
       const fixed = totalTokens(head) + (tools ? tokensOf(JSON.stringify(tools)) : 0);
@@ -692,7 +755,10 @@ export class DirectPeer {
       this.warned.add(seen);
       this.update(c.id, { sessionUpdate: "notice", severity: "warning", title: t("mcpServerFailed", { server: p.server }), description: mcpError(p.error) });
     }
+    await smallerImages(c.messages);
     c.messages.push({ role: "user", content: text, ...(images.length ? { images } : {}), ...(extra ? { extra } : {}) });
+    // Not when going on after another AI stopped: what it read still counts.
+    if (text !== t("aiContinue")) c.tainted = false;
     void this.save(c);
     if (!c.title) {
       c.title = text.slice(0, 80);
