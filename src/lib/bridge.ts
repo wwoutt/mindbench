@@ -6,7 +6,7 @@
 // commands go to tools/dev-bridge.mjs over HTTP instead, so the UI can be tried and
 // screenshotted without a desktop window.
 
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -18,6 +18,9 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
   if (!res.ok) throw await res.text();
   return (await res.json()) as T;
 }
+
+/** Where an MCP tool's page is served (mcp.rs, the `mcpapp` protocol). */
+export const mcpAppUrl = (id: string) => (inTauri ? convertFileSrc(id, "mcpapp") : `/mcpapp/${id}`);
 
 let source: EventSource | null = null;
 

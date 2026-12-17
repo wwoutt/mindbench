@@ -9,6 +9,8 @@
 
 import type { ToolSpec } from "./direct";
 import { t, type Key } from "./i18n";
+import { describeMcp, isMcp } from "./mcp";
+import { describeBuiltin, isBuiltin } from "./builtins";
 
 /** Tool rounds in one turn at most: stops an AI that keeps going in circles. */
 export const MAX_STEPS = 25;
@@ -183,6 +185,8 @@ export function parseArgs(text: string): { args: Record<string, unknown> } | { e
 
 /** How a tool call shows in the chat: its title and ACP kind. */
 export function describeTool(name: string, args: Record<string, unknown>): { title: string; kind: string } {
+  if (isMcp(name)) return describeMcp(name);
+  if (isBuiltin(name)) return describeBuiltin(name, args);
   const s = (k: string) => (typeof args[k] === "string" ? (args[k] as string) : "");
   switch (name) {
     case "read_file":

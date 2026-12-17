@@ -14,6 +14,8 @@ export interface Settings {
   guard: boolean;
   localOnly: boolean;
   webSearch: boolean;
+  /** The own engine's AI may read web pages and search the web (web.rs). */
+  webTools: boolean;
   reasoning: boolean;
   fullReplies: boolean;
   lumoPath: string;
@@ -61,7 +63,7 @@ export interface Settings {
   magnitudeUrl: string;
 }
 
-export const PROVIDERS = ["", "lumo", "anthropic", "openai", "openrouter", "groq", "gemini", "magnitude", "ollama", "lmstudio", "mock"];
+export const PROVIDERS = ["", "lumo", "anthropic", "openai", "openrouter", "groq", "gemini", "lumoapi", "magnitude", "ollama", "lmstudio", "mock"];
 
 const defaults: Settings = {
   provider: "",
@@ -70,6 +72,7 @@ const defaults: Settings = {
   guard: true,
   localOnly: false,
   webSearch: false,
+  webTools: true,
   reasoning: false,
   fullReplies: false,
   lumoPath: "",

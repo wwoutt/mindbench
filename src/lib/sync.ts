@@ -17,6 +17,7 @@ import { modelLists } from "./ai";
 import { t } from "./i18n";
 import { mirrorRemote } from "./remote";
 import { roundEvery } from "./pace";
+import { syncMemory } from "./memory";
 
 /** A conversation from a project that has no folder on this device yet. */
 export interface Remote {
@@ -142,6 +143,7 @@ async function shareRound(force = false): Promise<void> {
     }
     if (r.settings || r.wrote) localStorage.setItem(APPLIED, String(r.ts));
     Object.assign(sync, { sharedFrom: r.from, sharedTs: r.ts, shareError: "" });
+    void syncMemory(settings.syncDir, await deviceName());
   } catch (e) {
     sync.shareError = String(e);
   }

@@ -19,6 +19,9 @@ mod apk_update;
 mod chat;
 pub mod people;
 pub mod guard;
+pub mod mcp;
+pub mod web;
+pub mod memory;
 pub mod engine;
 pub mod sessions;
 mod phone;
@@ -149,7 +152,7 @@ fn lumo_command(lumo: Option<&str>) -> Result<Command, String> {
 /// environment. Programs it starts (Lumo Code, and the browser that one may open)
 /// would load the AppImage's libraries with them and can hang, so they get the
 /// environment as it was before the AppImage started.
-fn without_appimage_env(cmd: &mut Command) {
+pub(crate) fn without_appimage_env(cmd: &mut Command) {
     let Some(appdir) = std::env::var_os("APPDIR").filter(|_| std::env::var_os("APPIMAGE").is_some()) else { return };
     for var in [
         "APPDIR", "APPIMAGE", "ARGV0", "OWD", "GTK_DATA_PREFIX", "GTK_THEME", "GSETTINGS_SCHEMA_DIR", "GI_TYPELIB_PATH",
@@ -367,6 +370,49 @@ fn list_skills(cwd: Option<String>) -> Vec<Skill> {
     out
 }
 
+/// A skill for the own engine (direct.ts): its SKILL.md, with a list of the other
+/// files in its folder; or with `file`, one of those. Only skills `list_skills`
+/// finds, and only files inside the skill's folder.
+#[tauri::command]
+fn skill_read(cwd: Option<String>, name: String, file: Option<String>) -> Result<String, String> {
+    let skill = list_skills(cwd).into_iter().find(|s| s.name == name).ok_or_else(|| format!("skill-unknown: {name}"))?;
+    let dir = Path::new(&skill.path).parent().ok_or("skill-unknown")?.canonicalize().map_err(|e| e.to_string())?;
+    let read = |p: &Path| -> Result<String, String> {
+        let meta = std::fs::metadata(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        if meta.len() > 256 * 1024 {
+            return Err("skill-file-too-big: more than 256 KB".into());
+        }
+        std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(|e| e.to_string())
+    };
+    if let Some(f) = file.filter(|f| !f.trim().is_empty() && f.trim() != "SKILL.md") {
+        let p = dir.join(f.trim()).canonicalize().map_err(|_| format!("skill-no-file: {f}"))?;
+        if !p.starts_with(&dir) || !p.is_file() {
+            return Err(format!("skill-no-file: {f}"));
+        }
+        return read(&p);
+    }
+    let mut text = read(&dir.join("SKILL.md"))?;
+    let files: Vec<String> = walkdir::WalkDir::new(&dir)
+        .max_depth(3)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.file_type().is_file() && e.file_name() != "SKILL.md")
+        .filter_map(|e| e.path().strip_prefix(&dir).ok().map(|p| p.to_string_lossy().replace('\\', "/")))
+        .filter(|p| !p.split('/').any(|part| part.starts_with('.')))
+        .take(60)
+        .collect();
+    text = format!("Skill folder: {}\n\n{text}", dir.display());
+    if !files.is_empty() {
+        text.push_str(&format!("\n\n--- Other files of this skill (read one with the skill tool's `file`):\n{}", files.join("\n")));
+    }
+    Ok(text)
+}
+
+/// `skill_read` for the dev tools (vault_cli).
+pub fn skill_text(cwd: Option<String>, name: String, file: Option<String>) -> Result<String, String> {
+    skill_read(cwd, name, file)
+}
+
 /// Makes a new skill folder with a SKILL.md and returns the file's path.
 #[tauri::command]
 fn create_skill(
@@ -453,6 +499,15 @@ pub fn run() {
         Ok(())
     });
     builder
+        // The pages of MCP tools (mcp.rs), each with its own strict policy.
+        .register_uri_scheme_protocol("mcpapp", |_ctx, req| {
+            let (status, headers, body) = mcp::serve(req.uri().path());
+            let mut res = tauri::http::Response::builder().status(status);
+            for (k, v) in headers {
+                res = res.header(k, v);
+            }
+            res.body(std::borrow::Cow::<[u8]>::Owned(body)).unwrap_or_default()
+        })
         .manage(Agents::default())
         .invoke_handler(tauri::generate_handler![
             lumo_path,
@@ -462,6 +517,11 @@ pub fn run() {
             lumo_cli,
             list_skills,
             create_skill,
+            skill_read,
+            web::web_fetch,
+            web::web_search,
+            web::web_search_key,
+            memory::memory_sync,
             chat_dir,
             open_lumo_chat,
             ai::ai_models,
@@ -486,6 +546,7 @@ pub fn run() {
             vault::vault_usage,
             ai::openrouter_free_tier,
             chat::chat_models,
+            chat::model_endings,
             chat::chat_set_key,
             chat::chat_send,
             chat::chat_cancel,
@@ -494,6 +555,16 @@ pub fn run() {
             guard::guard_check,
             engine::engine_tool,
             engine::engine_cancel,
+            mcp::mcp_list,
+            mcp::mcp_add,
+            mcp::mcp_remove,
+            mcp::mcp_enable,
+            mcp::mcp_set_secret,
+            mcp::mcp_import_lumo,
+            mcp::mcp_tools,
+            mcp::mcp_call,
+            mcp::mcp_app_call,
+            mcp::mcp_read,
             engine::engine_context,
             sessions::engine_sessions,
             sessions::session_delete,
@@ -548,6 +619,23 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::parse_front_matter;
+
+    #[test]
+    fn skills_for_the_own_engine() {
+        let root = std::env::temp_dir().join(format!("mindbench-skill-test-{}", std::process::id()));
+        let skill = root.join(".claude/skills/greet");
+        std::fs::create_dir_all(skill.join("ref")).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: greet\ndescription: Says hi\n---\nSay hi.\n").unwrap();
+        std::fs::write(skill.join("ref/words.md"), "hoi").unwrap();
+        std::fs::write(root.join("secret.txt"), "no").unwrap();
+        let cwd = Some(root.to_string_lossy().into_owned());
+        let text = super::skill_read(cwd.clone(), "greet".into(), None).unwrap();
+        assert!(text.contains("Say hi.") && text.contains("ref/words.md"), "{text}");
+        assert_eq!(super::skill_read(cwd.clone(), "greet".into(), Some("ref/words.md".into())).unwrap(), "hoi");
+        assert!(super::skill_read(cwd.clone(), "greet".into(), Some("../../../secret.txt".into())).unwrap_err().starts_with("skill-no-file"));
+        assert!(super::skill_read(cwd, "other".into(), None).unwrap_err().starts_with("skill-unknown"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn reads_front_matter() {

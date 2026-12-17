@@ -25,9 +25,14 @@ use std::process::Stdio;
 /// Free AIs Lumo Code has no provider of its own for: (id, OpenAI-compatible base
 /// URL, key variable). Mindbench adds them to $LUMO_HOME/providers.json when they are
 /// used (see `ensure_provider`; limits and sources are in src/lib/freeAis.ts).
-const EXTRA_PROVIDERS: [(&str, &str, &str); 2] = [
+const EXTRA_PROVIDERS: [(&str, &str, &str); 3] = [
     ("groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY"),
     ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY"),
+    // Proton's Lumo API with a key of your own (`lumo keys create`, or the API page
+    // in Lumo): Lumo without Lumo Code, so in the own engine and on the phone too.
+    // Lumo Code's own "lumo" provider is your Lumo account (browser sign-in); it
+    // reads the same variable, but Mindbench only sets it for this provider.
+    ("lumoapi", "https://lumo-api.proton.me/v1", "LUMO_API_KEY"),
 ];
 
 /// The environment variable Lumo Code reads this provider's key from.
@@ -42,7 +47,7 @@ pub fn key_var(provider: &str) -> Option<&'static str> {
 }
 
 /// The providers whose key Mindbench can keep.
-pub(crate) const KEY_PROVIDERS: [&str; 6] = ["anthropic", "openai", "openrouter", "groq", "gemini", "magnitude"];
+pub(crate) const KEY_PROVIDERS: [&str; 7] = ["anthropic", "openai", "openrouter", "groq", "gemini", "magnitude", "lumoapi"];
 
 /// Magnitude: a model server of your own (for example on a NAS), reached on your
 /// network or through a tunnel. Its address is yours, so it is set in Mindbench
@@ -230,11 +235,16 @@ fn tls() {
 /// phone (Android) it uses Mozilla's list built into the app, since reaching the
 /// system's there needs Android's own Java side.
 pub(crate) fn http_client() -> Result<reqwest::Client, String> {
+    http_builder().build().map_err(|e| e.to_string())
+}
+
+/// The same, to set up further first (web.rs).
+pub(crate) fn http_builder() -> reqwest::ClientBuilder {
     tls();
     let b = reqwest::Client::builder();
     #[cfg(target_os = "android")]
     let b = b.tls_certs_only(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|c| reqwest::Certificate::from_der(c).ok()));
-    b.build().map_err(|e| e.to_string())
+    b
 }
 
 /// Anthropic's model list (`GET /v1/models`) with this key.

@@ -6,6 +6,13 @@
     <!-- Installing Mindbench's own updates from its GitHub releases (apk_update.rs) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Speaking instead of typing: Android's own speech recognizer (MainActivity.kt) -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+    </queries>
+
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
 

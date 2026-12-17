@@ -4,10 +4,14 @@ import { describe, expect, it, vi } from "vitest";
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) });
 vi.mock("../lib/bridge", () => ({ call: vi.fn(), on: vi.fn() }));
-vi.mock("../lib/limits", () => ({ limits: { mine: [] }, firstWithRoom: () => 0, noteLimitError: vi.fn(), allRecords: () => [], limitState: () => null }));
+vi.mock("../lib/limits", () => ({ limits: { mine: [] }, firstWithRoom: (chain: unknown[], _from: number, _now: Date, skip?: (j: number) => boolean) => {
+    const i = chain.findIndex((_, j) => !skip?.(j));
+    return i < 0 ? null : i;
+  }, noteLimitError: vi.fn(), allRecords: () => [], limitState: () => null }));
 vi.mock("../lib/i18n", () => ({ t: (k: string) => k }));
 
-const { chatOf, historyFor, phone, turnsOf } = await import("./phone");
+const { chatOf, historyFor, phone, send, turnsOf } = await import("./phone");
+const { call } = await import("../lib/bridge");
 
 const step = (kind: string, text: string, tools: string[] = []) => ({ kind, text, tools, error: false, ts: 0 }) as never;
 const conv = { id: "c1", sessionId: "s", device: "laptop", project: "chat", name: "Chat", cwd: "", title: "Plan", ts: 0 };
@@ -75,5 +79,32 @@ describe("going on in a computer conversation", () => {
     expect(sent.map((m) => m.role)).toEqual(["system", "user"]);
     expect(sent[1].content!.length).toBeLessThan(100_000);
     expect(sent[1].content!.endsWith("END")).toBe(true);
+  });
+});
+
+describe("photos", () => {
+  it("go with the question to an AI that reads them, skipping one that doesn't", async () => {
+    phone.chain = [
+      { provider: "groq", model: "text-only" },
+      { provider: "gemini", model: "gemini-flash" },
+    ];
+    const asked: { model: string; messages: { content: string; images?: string[] }[] }[] = [];
+    vi.mocked(call).mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd !== "chat_send") return undefined as never;
+      asked.push(args);
+      if (args.model === "text-only" && args.messages.some((m: { images?: string[] }) => m.images)) throw "model-no-images: HTTP 400: content must be a string";
+      return { model: args.model, input: 1, output: 1 } as never;
+    });
+    const chat = { id: "p1", title: "", updated: 0, messages: [] as never[] };
+    const answer = await send(chat, "Wat is dit?", undefined, [{ full: "data:image/jpeg;base64,FULL", thumb: "data:image/jpeg;base64,THUMB" }]);
+    expect(answer?.provider).toBe("gemini");
+    expect(asked.map((a) => a.model)).toEqual(["text-only", "gemini-flash"]);
+    expect(asked[1].messages[0].images).toEqual(["data:image/jpeg;base64,FULL"]);
+    // Kept small in the chat; a later question without photos may go to the text-only AI.
+    expect((chat.messages[0] as { images?: string[] }).images).toEqual(["data:image/jpeg;base64,THUMB"]);
+    asked.length = 0;
+    const next = await send(chat, "En verder?");
+    expect(next?.provider).toBe("groq");
+    expect(asked.map((a) => a.messages.some((m) => m.images))).toEqual([true, false]);
   });
 });

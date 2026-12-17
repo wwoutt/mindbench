@@ -11,9 +11,11 @@
 import { reactive, watch } from "vue";
 import { call, on } from "../lib/bridge";
 import { aiLabel, switchReason, type AiEntry } from "../lib/fallback";
+import { isGone, noteGone } from "../lib/modelWatch";
 import { t } from "../lib/i18n";
 import { budget, fit, squeeze, summaryRequest, totalTokens, turnStart } from "../lib/context";
 import type { ApiMessage } from "../lib/direct";
+import { memoryPrompt, syncMemory } from "../lib/memory";
 import { allRecords, firstWithRoom, limits, limitState, noteLimitError, type UseRecord } from "../lib/limits";
 import type { Remote, Step } from "../lib/sync";
 import { explainRemote, mirrorRemote } from "../lib/remote";
@@ -23,6 +25,8 @@ export interface PhoneMessage {
   content: string;
   /** Which AI wrote it (assistant), e.g. "Groq (openai/gpt-oss-120b)". */
   ai?: string;
+  /** Photos with a question, small (photos.ts THUMB_MAX), as data addresses. */
+  images?: string[];
   /** The same, for the sync folder (assistant). */
   provider?: string;
   model?: string;
@@ -42,7 +46,7 @@ export interface PhoneChat {
 }
 
 /** The AIs the phone can talk to itself (chat.rs). */
-export const PHONE_PROVIDERS = ["groq", "gemini", "openrouter", "magnitude"];
+export const PHONE_PROVIDERS = ["groq", "gemini", "openrouter", "lumoapi", "magnitude"];
 
 const STORE = "mindbench.phone";
 const KEEP_MS = 25 * 3_600_000;
@@ -96,7 +100,18 @@ watch(
     if (phone.records.some((r) => r.ts < cutoff)) phone.records = phone.records.filter((r) => r.ts >= cutoff);
     limits.mine = phone.records;
     const { chain, chats, records, computer, summaries } = phone;
-    localStorage.setItem(STORE, JSON.stringify({ chain, chats, records, computer, summaries }));
+    try {
+      localStorage.setItem(STORE, JSON.stringify({ chain, chats, records, computer, summaries }));
+    } catch {
+      // Full (photos take room): keep only the photos of the newest chat, then retry.
+      const newest = Math.max(...chats.map((c) => c.updated));
+      for (const c of chats) if (c.updated < newest) for (const m of c.messages) delete m.images;
+      try {
+        localStorage.setItem(STORE, JSON.stringify({ chain, chats, records, computer, summaries }));
+      } catch {
+        /* still full: kept in memory until the app closes */
+      }
+    }
   },
   { deep: true },
 );
@@ -144,25 +159,41 @@ const key = (e: AiEntry) => `${e.provider}/${e.model}`;
  *  with room left (limits.ts); on a limit or a key problem, moves on to the next.
  *  `historyFor`: what goes to that AI (default: the chat's messages). Null when no
  *  AI answered (a notice in the chat says why). */
-export async function send(chat: PhoneChat, text: string, historyFor?: (ai: AiEntry) => Promise<ApiMessage[]>): Promise<Answer | null> {
+export async function send(
+  chat: PhoneChat,
+  text: string,
+  historyFor?: (ai: AiEntry) => Promise<ApiMessage[]>,
+  photos: { full: string; thumb: string }[] = [],
+): Promise<Answer | null> {
   await listen();
-  chat.messages.push({ role: "user", content: text });
+  chat.messages.push({ role: "user", content: text, ...(photos.length ? { images: photos.map((p) => p.thumb) } : {}) });
   chat.title ||= text.slice(0, 60);
   chat.updated = Date.now();
-  const history = chat.messages.filter((m) => m.role !== "notice").map((m) => ({ role: m.role, content: m.content }));
+  // Earlier photos as kept (small), this question's as taken.
+  let history: ApiMessage[] = chat.messages
+    .filter((m) => m.role !== "notice")
+    .map((m) => (m.role === "user" ? { role: "user", content: m.content, ...(m.images?.length ? { images: m.images } : {}) } : { role: "assistant", content: m.content }));
+  // What Mindbench remembers about the user (memory.ts), read only on the phone.
+  const remembered = memoryPrompt(false);
+  if (remembered) history.unshift({ role: "system", content: remembered });
+  const asked = history[history.length - 1];
+  if (photos.length && asked.role === "user") asked.images = photos.map((p) => p.full);
   let from: string | null = null;
+  let why: "aiSwitched" | "mobileNoPhotosSwitched" = "aiSwitched";
+  // AIs that can't read the photos of this question: skipped for it only.
+  const blind = new Set<string>();
   for (;;) {
     const chain = phone.chain;
-    const i =
-      firstWithRoom(chain, 0, new Date(), (j) => (parked.get(key(chain[j])) ?? 0) > Date.now()) ??
-      chain.findIndex((e) => (parked.get(key(e)) ?? 0) <= Date.now());
+    // Parked for a while after an error; a model that is gone for good (modelWatch.ts).
+    const out = (e: AiEntry) => (parked.get(key(e)) ?? 0) > Date.now() || isGone(e) || blind.has(key(e));
+    const i = firstWithRoom(chain, 0, new Date(), (j) => out(chain[j])) ?? chain.findIndex((e) => !out(e));
     if (i === null || i < 0) {
-      chat.messages.push({ role: "notice", content: t(chain.length ? "mobileAllOut" : "mobileNoAis") });
+      chat.messages.push({ role: "notice", content: t(blind.size ? "mobileNoPhotoAi" : chain.length ? "mobileAllOut" : "mobileNoAis") });
       return null;
     }
     const ai = chain[i];
     const label = aiLabel(ai);
-    if (from) chat.messages.push({ role: "notice", content: t("aiSwitched", { from, to: label }) });
+    if (from) chat.messages.push({ role: "notice", content: t(why, { from, to: label }) });
     chat.messages.push({ role: "assistant", content: "", ai: label });
     const reply = chat.messages[chat.messages.length - 1];
     const id = randomId();
@@ -178,10 +209,23 @@ export async function send(chat: PhoneChat, text: string, historyFor?: (ai: AiEn
     } catch (e) {
       const msg = String(e);
       noteLimitError(ai.provider, ai.model, msg);
+      noteGone(ai, msg);
       chat.messages.pop(); // the empty reply
+      if (/model-no-images/.test(msg)) {
+        // Photos of earlier questions: this one goes on without them.
+        if (!photos.length && !historyFor && history.some((m) => m.role === "user" && m.images)) {
+          history = history.map((m) => (m.role === "user" ? { role: "user", content: m.content } : m));
+          continue;
+        }
+        blind.add(key(ai));
+        from = label;
+        why = "mobileNoPhotosSwitched";
+        continue;
+      }
       if (switchReason(msg) && chain.length > 1) {
         parked.set(key(ai), Date.now() + PARK_MS);
         from = label;
+        why = "aiSwitched";
         continue;
       }
       chat.messages.push({ role: "notice", content: `${label}: ${msg}` });
@@ -203,6 +247,7 @@ export function stop(chat: PhoneChat) {
  *  without, the one kept on the phone. Returns how many AIs were added. */
 export async function pullFromComputer(passphrase?: string, addAis = true): Promise<number> {
   await freshen(true);
+  void syncMemory(phone.computer.dir, "phone", true);
   const r = await call<{ settings: Record<string, unknown>; from: string; ts: number }>("share_pull", {
     dir: phone.computer.dir,
     passphrase: passphrase ?? null,

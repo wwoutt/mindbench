@@ -23,9 +23,12 @@ Code when it's found), always Lumo Code, or always Mindbench's own engine.
 
 Code without Lumo Code uses Mindbench's own engine (see
 [docs/own-engine.md](docs/own-engine.md)): the AI gets tools that Mindbench runs itself.
-Not in it yet: MCP servers, plugins and skills, web pages, images and sub-agents
-(those stay with Lumo Code), and it hasn't been tried much with real AIs or on Windows
-yet, so report what goes wrong.
+It uses MCP servers of its own (see [MCP servers in the own engine](#mcp-servers-in-the-own-engine)),
+and reads web pages, uses skills, remembers facts about you and takes photos (see
+[Web, skills, memory and photos](#web-skills-memory-and-photos-in-the-own-engine)).
+Not in it yet: plugins and skills, web pages, images and sub-agents (those stay with
+Lumo Code), and it hasn't been tried much with real AIs or on Windows yet, so report
+what goes wrong.
 It can list a folder, find files, search text, read a file, change files
 (`edit_file` replaces one exact piece, `write_file` writes a whole file) and run
 commands in the project folder (`sh`, or `cmd` on Windows; nothing can be typed into
@@ -105,7 +108,8 @@ refused.
   when they reset, in the sidebar and behind the ring next to the message box.
   Lumo's own remaining limits appear there too when Lumo sends them.
 - **Skills, plugins and MCP servers**: list, add and create them, using Lumo Code's
-  own folders and commands. **Skills written for Claude work too**, and Mindbench
+  own folders and commands. The own engine has MCP servers of its own, also without
+  Lumo Code (see [MCP servers in the own engine](#mcp-servers-in-the-own-engine)). **Skills written for Claude work too**, and Mindbench
   links yours in a few clicks: see [Claude skills](#claude-skills).
 - **Updates from GitHub**: Mindbench checks for a newer version and installs it in
   one click. Every update is signed and checked before it is installed.
@@ -157,13 +161,86 @@ refused.
    On the free plan, use **Open Lumo chat**, another provider, or a free
    [local model](#local-model) (no sign-in needed).
 
+## MCP servers in the own engine
+
+MCP servers give an AI tools of other programs: your Home Assistant, a notes app, a
+database. Lumo Code has its own; with **Skills & plugins → MCP servers → MCP servers for
+Mindbench's own engine** the AIs Mindbench talks to itself get them too, in Chat and in
+Code, without Lumo Code.
+
+- **Adding one**: a name, and a URL (a server on the network) or the command that
+  starts it on this computer (e.g. `npx -y @modelcontextprotocol/server-memory`), with
+  headers (`Authorization: Bearer …`) or environment variables (`API_TOKEN=…`). Values
+  of Authorization, cookies and names with TOKEN, KEY, SECRET or PASSWORD go to your
+  keyring; the list itself (`mcp.json` in Mindbench's data folder, the `mcpServers`
+  form Lumo Code and other apps use) only gets `${secret:…}`. **Test** shows the tools
+  or what's wrong. The list is per device and isn't synced: commands are local.
+- **Taking over Lumo Code's servers**: one button copies the ones Mindbench doesn't
+  have. Their secrets stay with Lumo Code; Mindbench asks for them once. Lumo Code's
+  own connectors (without a URL or command) can't be started by Mindbench.
+- **Home Assistant**: turn on the *Model Context Protocol Server* integration, make a
+  long-lived access token in your profile (Security), and add URL
+  `http://<your HA>:8123/api/mcp` with header `Authorization: Bearer <token>`.
+- **Asking first**: a tool the server says only reads (`readOnlyHint`) goes ahead;
+  the others show the permission card ("allow", "always allow this tool in this
+  project", "refuse"), except with **Everything on its own**. Plan mode only offers the
+  reading ones. A chat with an AI that can't use tools goes on without them.
+- **Both versions of the protocol**: the new one of July 2026 (every request stands on
+  its own, no sessions) and the older ones (a handshake first, and a session over
+  HTTP). Mindbench asks a server which it speaks.
+- **Pages of their own (MCP Apps)**: a tool can come with a page in HTML, which shows
+  under its card. It runs in a closed-off frame: its own origin, no access to
+  Mindbench or your files, and only the network addresses the server names. It can
+  call the server's tools for it, after you allow it.
+- **Not yet**: servers that sign in through the browser (OAuth; use a token in a header
+  instead), a server asking you something during a call, images from a tool for the AI,
+  and the phone app.
+
+## Web, skills, memory and photos in the own engine
+
+What Lumo Code and Lumo 2.0 do themselves, Mindbench's own engine now does too, with
+any AI that can use tools (in Chat and in Code):
+
+- **Web pages and searching**: the AI may read a web page (`web_fetch`, as plain text,
+  long pages in parts) and search the web (`web_search`). Searching goes through
+  DuckDuckGo without a key; with a Brave Search key (Settings) through Brave's API,
+  which doesn't refuse after many searches. Addresses on this computer or your home
+  network (localhost, 192.168.x, 10.x, …) are never read, also not after a redirect,
+  so a web page can't make the AI read your router or NAS. Off: **Settings → In the
+  own engine, let the AI read web pages and search the web**.
+- **Skills**: the skills Mindbench lists (see [Claude skills](#claude-skills)) go to the
+  AI by name and description; it loads one with its `skill` tool when a task fits,
+  and can read the skill's other files too (only those). Picking a skill from the `/`
+  menu sends its text along with the question, so that works with AIs without tools too.
+- **Memory**: Mindbench remembers short facts about you across conversations ("Works
+  with Vue and Rust", "Answers in Dutch"). The AI adds one with its `remember` tool
+  when you tell it something lasting or ask it to remember something (you see that as
+  a step in the conversation) and removes one with `forget`. **Settings → Memory**
+  lists them; add, remove or switch memory off there. With sync and a passphrase the
+  facts go to your other devices in `mindbench-memory.enc`, encrypted like the shared
+  settings; devices merge them fact by fact. At most 100 facts.
+- **Photos**: attach an image (📎) in a conversation with the own engine. On the phone,
+  📷 takes a photo with the camera and 🖼 picks one or more (up to 4) from the gallery;
+  photos are made smaller first (1600 pixels) and a small copy stays in the chat. An AI
+  that can't read images is skipped for that question (free ones that can: Gemini,
+  OpenRouter's `…-vl` and Gemma models); later questions in the same chat still go to
+  it, without the photos. Photos aren't saved in the conversation's file or synced.
+- **Speaking on the phone**: 🎤 uses Android's own speech recognizer (the Google
+  keyboard's, or another installed one): no AI and no data to an AI. The text goes
+  into the message box, to check before sending. With the recognizer's offline
+  language pack it works without a connection.
+
+The phone gets the memory (read only) and photos and speaking; web and skills need
+tools, which the phone's chats don't use.
+
 ## Claude skills
 
 Skills made for Claude (Claude Code, the Claude apps) work in Mindbench without
 changes. A skill is the same thing in both: a folder with a `SKILL.md` that starts
 with a `name` and a `description`, plus any files it needs. Lumo Code reads that
 format, and Mindbench shows the skills it finds in the `/` menu of the message box
-and under **Skills & plugins**.
+and under **Skills & plugins**. Mindbench's own engine uses them too (see
+[Web, skills, memory and photos](#web-skills-memory-and-photos-in-the-own-engine)).
 
 | Where the skill is | Used by Mindbench |
 |---|---|
@@ -196,7 +273,7 @@ tool may need a small edit.
 
 In **Settings > AIs and backups** you set a main AI and as many backups as you like,
 in order. Each one is a Lumo Code provider with a model: Lumo, Claude (`anthropic`),
-OpenAI, OpenRouter, Groq, Gemini, Ollama or LM Studio.
+OpenAI, OpenRouter, Groq, Gemini, the Lumo API, Ollama or LM Studio.
 
 When the AI in use can't go on, Mindbench starts Lumo Code with the next AI, opens
 the same conversation there and asks it to carry on. The new AI gets the whole
@@ -207,7 +284,24 @@ Mindbench moves on when:
 - the AI has no tokens, credits or quota left (HTTP 402 or 429, "insufficient
   credits", "exceeded your quota", a usage limit);
 - your Lumo plan doesn't include the Lumo API;
-- the AI isn't set up (no API key, not signed in, HTTP 401 or 403).
+- the AI isn't set up (no API key, not signed in, HTTP 401 or 403);
+- its model is gone: the provider took it away or never had it ("No endpoints found",
+  "has been decommissioned", "model not found", "does not exist").
+
+**Models that come and go.** Free models especially come and go. A model the provider says is gone is remembered
+(on this device) and skipped from then on, so the chain doesn't run into the same
+error every turn. OpenRouter publishes the day it stops offering a model; Mindbench
+fetches those dates (OpenRouter's model list, no key needed, at most twice a day) and
+uses them for Google's models of the same name with Gemini too. A model past its date
+counts as gone; from two weeks before, a note after an answer says when it goes.
+
+In **Settings → AIs and backups** each AI whose model is gone, stops within two months,
+or isn't in the provider's list any more says so, with a replacement to switch to in
+one click (then **Save**): the same cost (a free one for a free one), the same maker
+and family where there is one, OpenRouter's `~…-latest` names first (they follow the
+newest model of a family by themselves), and never one that is gone or stops within a
+month itself. **Try it again anyway** forgets that a model was gone. The phone skips
+gone models too; it doesn't show them in its settings yet.
 
 Lumo Code itself waits and tries again up to 10 times when an AI is rate limited.
 Mindbench doesn't wait when the reason is used-up tokens or credits, or when the
@@ -265,8 +359,8 @@ Switch off **Switch by itself** to get a "Continue with the next AI" button inst
 
 **+ Add an AI** (or **Set up…** next to an AI) opens a window in three steps:
 
-1. **Pick the provider**: Lumo, Claude, OpenAI, OpenRouter, Groq, Gemini, Ollama or
-   LM Studio.
+1. **Pick the provider**: Lumo, Claude, OpenAI, OpenRouter, Groq, Gemini, the Lumo
+   API, Ollama or LM Studio.
 2. **Set it up.** Mindbench first checks whether the provider already works (a key
    from `lumo setup` or an environment variable counts). If not:
    - **Lumo**: sign in with Proton; Lumo Code opens your browser (`lumo login`). If
@@ -274,6 +368,18 @@ Switch off **Switch by itself** to get a "Continue with the next AI" button inst
    - **Claude, OpenAI, OpenRouter, Groq, Gemini**: paste an API key. Mindbench checks
      it with the provider right away and only saves it when it works. Groq and Gemini
      keys are free, without payment details (see [Free AIs](#free-ais)).
+   - **Lumo API**: Proton's [Lumo API](https://developer.proton.me/lumo-api) with a key
+     of your own (the API page in Lumo, or `lumo keys create`): the same Lumo, but
+     without Lumo Code, so it also works in the own engine and on the phone. It comes
+     with Lumo Ultra, Lumo business plans and Proton Visionary and is paid per use with
+     credits (`lumo-lite` costs least, `lumo-max` is the strongest). Proton lists its
+     models without a key, so Mindbench checks a new key with an empty request: a
+     good key gets it refused as incomplete (nothing is answered, nothing is paid), a
+     wrong one with "A valid Lumo API key is required". Proton advises against
+     putting a key in apps you hand out; here it is your own key in your own app on
+     your own devices, kept like the other keys (and taken over by the phone with
+     your sync passphrase, encrypted). For Lumo Code itself you need no key: **Lumo**
+     with your Proton sign-in does the same.
    - **Ollama, LM Studio**: start the program and load a model; no key.
 3. **Pick a model** from the list the provider itself gives (`lumo models`), with a
    search field, or type another name. For Claude, Lumo Code can't fetch Anthropic's
@@ -804,7 +910,8 @@ it call a tool, so permission prompts and diffs can be seen.
 ### The phone app (Android)
 
 Lumo Code doesn't run on a phone, so the Android app is a chat app of its own that
-talks to the free AIs directly: Groq, Google Gemini and OpenRouter. Everything you set
+talks to the AIs directly: the free Groq, Google Gemini and OpenRouter, the Lumo API
+with a key of your own (paid per use), and Magnitude. Everything you set
 up is under **⚙ Settings** (top right on the chats screen): **AIs**, **Sync with your
 computer** and the version, each with a line saying what is set up now. Under **AIs** you
 add them in the order you want, each with its own free key (checked before it is

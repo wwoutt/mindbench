@@ -8,6 +8,7 @@
 
 import { reactive, watch } from "vue";
 import { call, openExternal } from "./bridge";
+import { KEY_PAGES } from "./fallback";
 import { freeAi } from "./freeAis";
 import { t } from "./i18n";
 import { settings } from "./settings";
@@ -24,9 +25,11 @@ export interface ProviderInfo {
 /** The providers offered when adding an AI, in this order. */
 export const PROVIDER_INFO: ProviderInfo[] = [
   { id: "lumo", kind: "proton" },
-  { id: "anthropic", kind: "key", keyPage: "https://console.anthropic.com/settings/keys" },
-  { id: "openai", kind: "key", keyPage: "https://platform.openai.com/api-keys" },
-  { id: "openrouter", kind: "key", keyPage: "https://openrouter.ai/keys" },
+  // The same Lumo with an API key: without Lumo Code, so also in the own engine and on the phone.
+  { id: "lumoapi", kind: "key", keyPage: KEY_PAGES.lumoapi },
+  { id: "anthropic", kind: "key", keyPage: KEY_PAGES.anthropic },
+  { id: "openai", kind: "key", keyPage: KEY_PAGES.openai },
+  { id: "openrouter", kind: "key", keyPage: KEY_PAGES.openrouter },
   { id: "groq", kind: "key", keyPage: freeAi("groq")?.keyPage },
   { id: "gemini", kind: "key", keyPage: freeAi("gemini")?.keyPage },
   { id: "magnitude", kind: "server" },
@@ -142,6 +145,7 @@ export function errorMessage(e: unknown): string {
   if (s === "providers-json-invalid") return t("providersJsonInvalid");
   if (s === "magnitude-bad-url") return t("magnitudeBadUrl");
   if (s.startsWith("model-no-tools")) return t("modelNoTools");
+  if (s.startsWith("model-no-images")) return t("modelNoImages");
   if (/\b421\b|invalid host header/i.test(s)) return t("magnitudeHost");
   return s;
 }

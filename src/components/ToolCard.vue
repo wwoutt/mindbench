@@ -5,6 +5,8 @@ import type { ToolState } from "../lib/transcript";
 import { textOf } from "../lib/transcript";
 import { t, type Key } from "../lib/i18n";
 import DiffView from "./DiffView.vue";
+import McpApp from "./McpApp.vue";
+import type { McpApp as McpAppInfo } from "../lib/mcp";
 import { heldBack } from "../lib/guard";
 
 const props = defineProps<{ tool: ToolState; busy?: boolean }>();
@@ -29,6 +31,8 @@ const open = ref(false);
 /** Held back by the guard (guard.ts): needs your OK for this exact call. */
 const held = computed(() => (props.tool.permission ? null : heldBack(props.tool)));
 const risk = computed(() => props.tool.guard ?? held.value);
+/** An MCP tool's own page (MCP Apps), shown under the card without opening it. */
+const app = computed(() => (props.tool.rawOutput as { mcpApp?: McpAppInfo } | undefined)?.mcpApp);
 const expanded = computed(() => open.value || asking.value || hasDiff.value);
 
 const statusClass = computed(() => props.tool.status ?? "pending");
@@ -67,6 +71,8 @@ function json(v: unknown) {
         <pre>{{ json(tool.rawInput) }}</pre>
       </details>
     </div>
+
+    <McpApp v-if="app" :key="app.id" :app="app" />
 
     <div v-if="risk && (asking || held)" class="guard-why">
       🛡 <strong>{{ t(held ? "guardHeld" : "guardAsks") }}</strong> {{ t(`guardCat_${risk.category}` as Key) }}

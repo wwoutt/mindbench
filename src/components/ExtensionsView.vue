@@ -7,6 +7,7 @@ import { settings } from "../lib/settings";
 import { refreshUsage } from "../lib/usage";
 import type { SkillInfo } from "./Composer.vue";
 import ClaudeSkills from "./ClaudeSkills.vue";
+import McpServers from "./McpServers.vue";
 
 const props = defineProps<{ project: string | null; skills: SkillInfo[] }>();
 const emit = defineEmits<{ skillsChanged: [] }>();
@@ -157,6 +158,8 @@ async function createSkill() {
     </template>
 
     <template v-else-if="tab === 'mcp'">
+      <McpServers />
+      <h3>{{ t("mcpLumoTitle") }}</h3>
       <div class="card">
         <label class="field"><span>{{ t("mcpName") }}</span><input v-model="mcpName" /></label>
         <label class="field"><span>{{ t("mcpTarget") }}</span><input v-model="mcpTarget" placeholder="https://…/mcp" /></label>

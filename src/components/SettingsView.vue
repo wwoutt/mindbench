@@ -12,10 +12,21 @@ import Markdown from "./Markdown.vue";
 import LocalModels from "./LocalModels.vue";
 import AiChain from "./AiChain.vue";
 import SyncCard from "./SyncCard.vue";
+import MemoryCard from "./MemoryCard.vue";
+import { sync } from "../lib/sync";
 import { keyLabel, SHORTCUTS } from "../lib/shortcuts";
 import { refreshUsage } from "../lib/usage";
 
 const found = ref<string | null>(null);
+
+// Searching the web with Brave's API instead of DuckDuckGo (web.rs): its key, in the keyring.
+const braveSet = ref(false);
+const braveKey = ref("");
+async function setBrave(key: string) {
+  braveSet.value = await call<boolean>("web_search_key", { key }).catch(() => braveSet.value);
+  braveKey.value = "";
+}
+onMounted(async () => (braveSet.value = await call<boolean>("web_search_key", { key: null }).catch(() => false)));
 const saved = ref(false);
 
 
@@ -50,12 +61,22 @@ onMounted(check);
       <label class="check"><input v-model="settings.localOnly" type="checkbox" /> {{ t("localOnly") }}</label>
       <label class="check"><input v-model="settings.privacy" type="checkbox" /> {{ t("privacy") }}</label>
       <label class="check"><input v-model="settings.webSearch" type="checkbox" /> {{ t("webSearch") }}</label>
+      <label class="check"><input v-model="settings.webTools" type="checkbox" /> {{ t("webTools") }}</label>
+      <p class="muted small">{{ t("webToolsHint") }}</p>
+      <div v-if="settings.webTools" class="row brave">
+        <span class="small">{{ braveSet ? t("braveKeySet") : t("braveKey") }}</span>
+        <input v-if="!braveSet" v-model="braveKey" type="password" autocomplete="off" :placeholder="t('braveKeyHint')" />
+        <button v-if="!braveSet" class="btn small-btn" :disabled="!braveKey.trim()" @click="setBrave(braveKey)">{{ t("mcpSave") }}</button>
+        <button v-else class="btn small-btn" @click="setBrave('')">{{ t("braveKeyRemove") }}</button>
+      </div>
       <label class="check"><input v-model="settings.reasoning" type="checkbox" /> {{ t("reasoning") }}</label>
       <label class="check"><input v-model="settings.fullReplies" type="checkbox" /> {{ t("fullReplies") }}</label>
       <label class="check"><input v-model="settings.notify" type="checkbox" @change="saveSettings()" /> {{ t("notify") }}</label>
     </div>
 
     <SyncCard />
+
+    <MemoryCard :synced="!!settings.syncDir && sync.sharing" />
 
     <div class="card">
       <label class="field">
@@ -138,3 +159,8 @@ onMounted(check);
     </p>
   </section>
 </template>
+
+<style scoped>
+.brave { gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0 8px; }
+.brave input { flex: 1; min-width: 180px; }
+</style>

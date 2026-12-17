@@ -21,6 +21,7 @@ fn base_url(provider: &str, url: Option<&str>) -> Result<String, String> {
         "groq" => Ok("https://api.groq.com/openai/v1".into()),
         "gemini" => Ok("https://generativelanguage.googleapis.com/v1beta/openai".into()),
         "openrouter" => Ok("https://openrouter.ai/api/v1".into()),
+        "lumoapi" => Ok("https://lumo-api.proton.me/v1".into()),
         "openai" => Ok("https://api.openai.com/v1".into()),
         "magnitude" => crate::ai::magnitude_base(url.ok_or("magnitude-bad-url")?),
         "ollama" => Ok("http://127.0.0.1:11434/v1".into()),
@@ -57,8 +58,25 @@ fn auth(req: reqwest::RequestBuilder, key: &str) -> reqwest::RequestBuilder {
     }
 }
 
-/// OpenRouter shows its models without a key, so a new key is checked on its own page.
+/// OpenRouter and the Lumo API show their models without a key, so a new key is
+/// checked otherwise: OpenRouter's key page; for Lumo an empty request, which a good
+/// key gets refused as incomplete (no answer, so no cost) and a wrong one with 401.
 async fn check_key(provider: &str, key: &str) -> Result<(), String> {
+    if provider == "lumoapi" {
+        let res = http_client()?
+            .post("https://lumo-api.proton.me/v1/chat/completions")
+            .bearer_auth(key)
+            .json(&json!({}))
+            .timeout(std::time::Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(|e| format!("network: {e}"))?;
+        let status = res.status().as_u16();
+        if matches!(status, 401 | 403) {
+            return Err(http_error(status, &res.text().await.unwrap_or_default()));
+        }
+        return Ok(());
+    }
     if provider != "openrouter" {
         return Ok(());
     }
@@ -95,7 +113,8 @@ pub(crate) async fn direct_models(provider: &str, key: Option<String>) -> Result
 fn http_error(status: u16, body: &str) -> String {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let err = if v.is_array() { &v[0]["error"] } else { &v["error"] };
-    let msg = err["message"].as_str().or(v["message"].as_str()).unwrap_or("").trim();
+    // OpenAI's form {"error":{"message"}}, or Proton's {"Code":…,"Error":"…"}.
+    let msg = err["message"].as_str().or(v["message"].as_str()).or(v["Error"].as_str()).unwrap_or("").trim();
     let raw: String = body.chars().take(2000).collect();
     match (msg.is_empty(), status == 429) {
         (true, _) => format!("HTTP {status}: {raw}"),
@@ -118,10 +137,50 @@ async fn models_with(provider: &str, url: Option<&str>, key: &str) -> Result<Vec
     let v: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     let mut ids: Vec<String> = v["data"]
         .as_array()
-        .map(|a| a.iter().filter_map(|m| m["id"].as_str()).map(|id| id.trim_start_matches("models/").to_string()).collect())
+        .map(|a| {
+            a.iter()
+                // Retired models (the Lumo API marks them) can't be used any more.
+                .filter(|m| m["archived"].as_bool() != Some(true))
+                .filter_map(|m| m["id"].as_str())
+                .map(|id| id.trim_start_matches("models/").to_string())
+                .collect()
+        })
         .unwrap_or_default();
     ids.sort();
     Ok(ids)
+}
+
+/// OpenRouter's end dates: models it will stop offering, `id → "YYYY-MM-DD"`. Its
+/// model list needs no key; Mindbench uses it to warn before a model in your list of
+/// AIs goes (src/lib/modelWatch.ts).
+#[tauri::command]
+pub async fn model_endings() -> Result<std::collections::BTreeMap<String, String>, String> {
+    let res = http_client()?
+        .get("https://openrouter.ai/api/v1/models")
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| format!("network: {e}"))?;
+    let status = res.status().as_u16();
+    let body = res.text().await.unwrap_or_default();
+    if !(200..300).contains(&status) {
+        return Err(http_error(status, &body));
+    }
+    Ok(endings_in(&serde_json::from_str(&body).map_err(|e| e.to_string())?))
+}
+
+fn endings_in(v: &Value) -> std::collections::BTreeMap<String, String> {
+    v["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let id = m["id"].as_str()?;
+            let date = m["expiration_date"].as_str()?.get(..10)?;
+            let ok = date.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
+            ok.then(|| (id.to_string(), date.to_string()))
+        })
+        .collect()
 }
 
 /// The models of `provider` with the stored key.
@@ -159,6 +218,10 @@ pub struct ChatMessage {
     tool_calls: Option<Vec<ToolCall>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tool_call_id: Option<String>,
+    /// Photos with a question, as `data:image/…;base64,…` addresses (for AIs that
+    /// read images).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    images: Option<Vec<String>>,
 }
 
 /// A tool the AI asked for: its name and arguments (a JSON text, as the AI wrote it;
@@ -300,7 +363,13 @@ fn request_body(model: &str, messages: &[ChatMessage], tools: Option<&Value>) ->
         .iter()
         .map(|m| {
             let mut v = json!({ "role": m.role });
-            if let Some(c) = &m.content {
+            let images: Vec<&String> = m.images.iter().flatten().filter(|i| i.starts_with("data:image/")).collect();
+            if !images.is_empty() {
+                // Text and images as parts, as the OpenAI API (and those like it) take them.
+                let mut parts = vec![json!({ "type": "text", "text": m.content.as_deref().unwrap_or("") })];
+                parts.extend(images.iter().map(|url| json!({ "type": "image_url", "image_url": { "url": url } })));
+                v["content"] = Value::Array(parts);
+            } else if let Some(c) = &m.content {
                 v["content"] = json!(c);
             } else if m.tool_calls.is_none() {
                 v["content"] = json!("");
@@ -324,6 +393,23 @@ fn request_body(model: &str, messages: &[ChatMessage], tools: Option<&Value>) ->
         body["tools"] = tools.clone();
     }
     body
+}
+
+/// A refusal because the model can't use tools or can't read images, as
+/// "model-no-tools: …" or "model-no-images: …".
+fn refusal(error: String, with_tools: bool, with_images: bool) -> String {
+    let error = tools_error(error, with_tools);
+    let lower = error.to_lowercase();
+    let no_images = with_images
+        && !error.starts_with("model-no-")
+        && ["image input", "support image", "support images", "image_url", "vision", "multimodal", "multi-modal", "content must be a string", "only text", "unsupported content type"]
+            .iter()
+            .any(|w| lower.contains(w));
+    if no_images {
+        format!("model-no-images: {error}")
+    } else {
+        error
+    }
 }
 
 /// A refusal because the model can't use tools, as "model-no-tools: …" (so the app
@@ -378,17 +464,33 @@ async fn send(
     cancelled: &(dyn Fn() -> bool + Sync),
     on_text: &(dyn Fn(&str) + Sync),
 ) -> Result<ChatDone, String> {
-    let body = request_body(model, messages, tools);
+    let mut body = request_body(model, messages, tools);
     let with_tools = body.get("tools").is_some();
-    let mut res = auth(http_client()?.post(format!("{base}/chat/completions")), key)
-        .json(&body)
-        .timeout(std::time::Duration::from_secs(300))
-        .send()
-        .await
-        .map_err(|e| format!("network: {e}"))?;
-    let status = res.status().as_u16();
+    let with_images = messages.iter().any(|m| m.images.as_ref().is_some_and(|i| !i.is_empty()));
+    let post = |body: &Value| {
+        Ok::<_, String>(
+            auth(http_client()?.post(format!("{base}/chat/completions")), key)
+                .json(body)
+                .timeout(std::time::Duration::from_secs(300))
+                .send(),
+        )
+    };
+    let mut res = post(&body)?.await.map_err(|e| format!("network: {e}"))?;
+    let mut status = res.status().as_u16();
     if !(200..300).contains(&status) {
-        return Err(tools_error(http_error(status, &res.text().await.unwrap_or_default()), with_tools));
+        let text = res.text().await.unwrap_or_default();
+        // The token counts are asked for with `stream_options`; an API that doesn't
+        // know it may refuse the request: then once more without (no counts).
+        if status == 400 && text.contains("stream_options") {
+            body.as_object_mut().map(|o| o.remove("stream_options"));
+            res = post(&body)?.await.map_err(|e| format!("network: {e}"))?;
+            status = res.status().as_u16();
+            if !(200..300).contains(&status) {
+                return Err(refusal(http_error(status, &res.text().await.unwrap_or_default()), with_tools, with_images));
+            }
+        } else {
+            return Err(refusal(http_error(status, &text), with_tools, with_images));
+        }
     }
     let mut done = ChatDone { model: model.to_string(), ..ChatDone::default() };
     // Bytes, not text: a letter can be split over two pieces.
@@ -580,6 +682,26 @@ mod tests {
     }
 
     #[test]
+    fn photos_go_as_parts() {
+        let m: Vec<ChatMessage> = serde_json::from_value(json!([
+            { "role": "user", "content": "Wat is dit?", "images": ["data:image/jpeg;base64,AAAA", "file:///etc/passwd"] },
+            { "role": "user", "content": "Zonder" }
+        ]))
+        .unwrap();
+        let body = request_body("m", &m, None);
+        assert_eq!(
+            body["messages"][0]["content"],
+            json!([{ "type": "text", "text": "Wat is dit?" }, { "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,AAAA" } }])
+        );
+        assert_eq!(body["messages"][1]["content"], "Zonder");
+        let groq = http_error(400, r#"{"error":{"message":"messages[0].content must be a string"}}"#);
+        assert!(refusal(groq.clone(), false, true).starts_with("model-no-images: HTTP 400"));
+        assert!(!refusal(groq, false, false).starts_with("model-no-images"));
+        let openrouter = http_error(404, r#"{"error":{"message":"No endpoints found that support image input"}}"#);
+        assert!(refusal(openrouter, true, true).starts_with("model-no-images: "));
+    }
+
+    #[test]
     fn a_model_without_tools_is_named() {
         let groq = http_error(400, r#"{"error":{"message":"`llama-guard` does not support tool use"}}"#);
         assert!(tools_error(groq.clone(), true).starts_with("model-no-tools: HTTP 400"));
@@ -630,6 +752,78 @@ mod tests {
         let req = seen.join().unwrap();
         assert!(req.contains("\"tools\":[{\"function\":{\"name\":\"read_file\"}"), "{req}");
         assert!(!req.to_lowercase().contains("authorization:"), "no key, no header");
+    }
+
+    /// A stand-in chat API that answers each request in turn with one of `answers`
+    /// (status, content type, body); returns the requests it got.
+    fn stand_in(answers: Vec<(u16, &'static str, String)>) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let seen = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let mut reqs = Vec::new();
+            for (status, kind, body) in answers {
+                let (mut c, _) = server.accept().unwrap();
+                let mut req = Vec::new();
+                let mut buf = [0u8; 8192];
+                loop {
+                    let n = c.read(&mut buf).unwrap();
+                    req.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&req);
+                    let Some(end) = text.find("\r\n\r\n") else { continue };
+                    let len = text.to_lowercase().split("content-length:").nth(1).and_then(|r| r.lines().next()).and_then(|l| l.trim().parse::<usize>().ok()).unwrap_or(0);
+                    if req.len() >= end + 4 + len {
+                        break;
+                    }
+                }
+                write!(c, "HTTP/1.1 {status} X\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
+                reqs.push(String::from_utf8_lossy(&req).to_string());
+            }
+            reqs
+        });
+        (port, seen)
+    }
+
+    #[test]
+    fn asks_again_without_stream_options_when_refused() {
+        let refused = r#"{"error":{"message":"Unrecognized request argument supplied: stream_options"}}"#.to_string();
+        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Hallo\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string();
+        let (port, seen) = stand_in(vec![(400, "application/json", refused), (200, "text/event-stream", sse)]);
+        let base = base_url("magnitude", Some(&format!("http://127.0.0.1:{port}/"))).unwrap();
+        let user: Vec<ChatMessage> = serde_json::from_value(json!([{ "role": "user", "content": "Hoi" }])).unwrap();
+        let done = tauri::async_runtime::block_on(send(&base, "k", "lumo-lite", &user, None, &|| false, &|_| {})).unwrap();
+        assert_eq!(done.finish, "stop");
+        let reqs = seen.join().unwrap();
+        assert!(reqs[0].contains("stream_options") && !reqs[1].contains("stream_options"), "{reqs:?}");
+    }
+
+    #[test]
+    fn openrouter_end_dates() {
+        let v = json!({ "data": [
+            { "id": "a/b:free", "expiration_date": "2026-12-08" },
+            { "id": "a/c", "expiration_date": null },
+            { "id": "a/d", "expiration_date": "2027-01-28T00:00:00Z" },
+            { "id": "a/e", "expiration_date": "soon" },
+            { "id": "a/f" }
+        ] });
+        let got = endings_in(&v);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got["a/b:free"], "2026-12-08");
+        assert_eq!(got["a/d"], "2027-01-28");
+    }
+
+    #[test]
+    fn lumo_api_errors_and_retired_models() {
+        // Proton's own error form.
+        assert_eq!(http_error(401, r#"{"Code":0,"Error":"A valid Lumo API key is required","Details":{}}"#), "HTTP 401: A valid Lumo API key is required");
+        assert_eq!(base_url("lumoapi", None).unwrap(), "https://lumo-api.proton.me/v1");
+        assert!(direct("lumoapi"));
+        // GET /models as the Lumo API answers it (shortened); a retired one is left out.
+        let list = r#"{"object":"list","data":[{"object":"model","id":"lumo-lite","archived":false},{"object":"model","id":"lumo-max","archived":false},{"object":"model","id":"lumo-old","archived":true}]}"#;
+        let (port, seen) = stand_in(vec![(200, "application/json", list.to_string())]);
+        let models = tauri::async_runtime::block_on(models_with("magnitude", Some(&format!("http://127.0.0.1:{port}/")), "k")).unwrap();
+        assert_eq!(models, vec!["lumo-lite", "lumo-max"]);
+        seen.join().unwrap();
     }
 
     #[test]

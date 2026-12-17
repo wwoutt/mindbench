@@ -224,6 +224,7 @@ onMounted(() => {
           <template v-else-if="info.kind === 'key'">
             <p>{{ t("aiKeyAsk", { name: name(chosen) }) }}</p>
             <p v-if="free" class="hint">{{ t("aiFreeKey", { name: name(chosen) }) }}</p>
+            <p v-else-if="chosen === 'lumoapi'" class="hint">{{ t("aiLumoApiKey") }}</p>
             <p v-if="free?.trainsOnFree" class="warning small">{{ t("aiTrainsOnFree", { name: name(chosen) }) }}</p>
             <p v-if="keySaved && problem === 'key'" class="bad small">{{ t("aiKeyRejected") }}</p>
             <p v-else-if="models?.error && problem !== 'key'" class="bad small">{{ models.error }}</p>

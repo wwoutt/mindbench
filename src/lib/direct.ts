@@ -17,6 +17,10 @@ import type { AiEntry } from "./fallback";
 import type { UseRecord } from "./limits";
 import { RpcError } from "./rpc";
 import { settings } from "./settings";
+import { blobOf, PHOTO_MAX, shrink } from "./photos";
+import { builtinSpecs, isBuiltin, runBuiltin, skillsPrompt, withSkill, type SkillInfo } from "./builtins";
+import { memory, memoryPrompt } from "./memory";
+import { isMcp, mcpError, mcpSpecs, mcpTool, mcpTools, type McpApp, type McpCallOut, type McpTool } from "./mcp";
 import { CHANGES, COMMAND_TOOL, type ProjectContext, describeTool, isMode, MAX_STEPS, MODES, modeOption, parseArgs, REFUSED_PLAN, REFUSED_USER, systemPrompt, toolsFor, type Mode } from "./engine";
 import { t } from "./i18n";
 import { guardCheck } from "./guard";
@@ -38,7 +42,7 @@ export interface ToolCall {
 
 /** A message for chat_send (chat.rs ChatMessage), tool calls and results included. */
 export type ApiMessage =
-  | { role: "system" | "user"; content: string }
+  | { role: "system" | "user"; content: string; images?: string[]; extra?: string }
   | { role: "assistant"; content?: string; tool_calls?: ToolCall[] }
   | { role: "tool"; tool_call_id: string; content: string; diff?: Diff };
 
@@ -222,6 +226,15 @@ let listeningOut: Promise<unknown> | null = null;
 /** The last lines of a command's output while it runs. */
 const tail = (text: string, lines = 40) => text.split("\n").slice(-lines).join("\n");
 
+/** The images of a prompt, made smaller, for AIs that read them (photos.ts). Kept
+ *  with the conversation while it is open, not in its file. */
+async function promptImages(blocks: { type: string; data?: string; mimeType?: string }[]): Promise<string[]> {
+  const out: string[] = [];
+  for (const b of blocks)
+    if (b.type === "image" && b.data && b.mimeType) out.push(await shrink(blobOf(b.data, b.mimeType), PHOTO_MAX).catch(() => `data:${b.mimeType};base64,${b.data}`));
+  return out;
+}
+
 /** The text of a prompt: its text blocks and the text of attached files. */
 function promptText(blocks: { type: string; text?: string; resource?: { text?: string; uri?: string } }[]): string {
   return blocks
@@ -245,7 +258,15 @@ const toolResult = (text: string, diff?: Diff) => [
   { type: "content", content: { type: "text", text } },
 ];
 /** A message as the API takes it: without the diff kept for the chat. */
-const forApi = (m: ApiMessage): ApiMessage => (m.role === "tool" && m.diff ? { role: "tool", tool_call_id: m.tool_call_id, content: m.content } : m);
+const forApi = (m: ApiMessage): ApiMessage => {
+  if (m.role === "tool" && m.diff) return { role: "tool", tool_call_id: m.tool_call_id, content: m.content };
+  // A skill picked from the / menu (builtins.ts withSkill): sent, not kept in the file.
+  if (m.role === "user" && m.extra) {
+    const { extra, ...rest } = m;
+    return { ...rest, content: `${m.content}\n\n${extra}` };
+  }
+  return m;
+};
 const modeOf = (c: DirectChat): Mode => c.mode ?? "ask";
 const failed = (text: string) => text.startsWith("error: ");
 
@@ -258,6 +279,14 @@ export class DirectPeer {
   /** The command running per conversation, to stop it. */
   private runningTool = new Map<string, string>();
   private stopped = new Set<string>();
+  /** The MCP servers' tools per conversation, read at the start of each turn. */
+  private mcp = new Map<string, McpTool[]>();
+  /** Chats whose AI can't use tools: they go on without MCP. */
+  private noTools = new Set<string>();
+  /** The skills each conversation's AI may use (builtins.ts). */
+  private skills = new Map<string, SkillInfo[]>();
+  /** MCP problems already shown, per conversation. */
+  private warned = new Set<string>();
 
   constructor(
     /** Can change between turns (agent.ts, conversations of the own engine next to Lumo Code). */
@@ -325,7 +354,7 @@ export class DirectPeer {
     switch (method) {
       case "initialize":
         if (!DIRECT_PROVIDERS.includes(this.ai?.provider ?? "")) throw new RpcError(-32000, "direct-unsupported");
-        return { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } } };
+        return { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true, embeddedContext: true }, sessionCapabilities: { list: {} } } };
       case "session/new": {
         const c: DirectChat = { id: randomId(), cwd: p.cwd, title: null, updated: new Date().toISOString(), messages: [], own: true, saved: 0, meta: "", summarySaved: 0, size: 0, writing: Promise.resolve() };
         if (this.tools) c.mode = "ask";
@@ -364,7 +393,7 @@ export class DirectPeer {
         return c ? this.options(c) : {};
       }
       case "session/prompt":
-        return this.prompt(this.chat(p.sessionId), promptText(p.prompt ?? []));
+        return this.prompt(this.chat(p.sessionId), promptText(p.prompt ?? []), await promptImages(p.prompt ?? []));
       default:
         throw new RpcError(-32601, `method not supported: ${method}`);
     }
@@ -407,10 +436,13 @@ export class DirectPeer {
     const parsed = parseArgs(tc.arguments);
     let out: string;
     let diff: Diff | undefined;
+    let app: McpApp | undefined;
     const tool = (preview: boolean) => call<{ text: string; diff?: Diff }>("engine_tool", { cwd: c.cwd, name: tc.name, args: "args" in parsed ? parsed.args : {}, preview });
     const mode = modeOf(c);
     try {
       if ("error" in parsed) out = `error: ${parsed.error}`;
+      else if (isMcp(tc.name)) ({ text: out, app } = await this.mcpCall(c, tc, parsed.args, mode));
+      else if (isBuiltin(tc.name)) out = await runBuiltin(c.cwd, tc.name, parsed.args);
       else if ((CHANGES.has(tc.name) || tc.name === COMMAND_TOOL.function.name) && mode === "plan") out = REFUSED_PLAN;
       else if (tc.name === COMMAND_TOOL.function.name) out = await this.command(c, tc, parsed.args, mode);
       else if (CHANGES.has(tc.name) && mode === "ask" && !c.allowEdits && !(await this.mayChange(c, tc, parsed.args, (await tool(true)).diff)))
@@ -421,7 +453,41 @@ export class DirectPeer {
     }
     const keep = diff && (diff.oldText?.length ?? 0) + diff.newText.length <= KEEP_DIFF ? diff : undefined;
     c.messages.push({ role: "tool", tool_call_id: tc.id, content: out, ...(keep ? { diff: keep } : {}) });
-    this.update(c.id, { sessionUpdate: "tool_call_update", toolCallId: tc.id, status: failed(out) ? "failed" : "completed", content: toolResult(out, diff) });
+    this.update(c.id, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: tc.id,
+      status: failed(out) ? "failed" : "completed",
+      content: toolResult(out, diff),
+      ...(app ? { rawOutput: { mcpApp: app } } : {}),
+    });
+  }
+
+  /** A tool of an MCP server: asked first unless the server says it only reads, the
+   *  mode is Everything on its own, or the user allowed this tool here for good. */
+  private async mcpCall(c: DirectChat, tc: ToolCall, args: Record<string, unknown>, mode: Mode): Promise<{ text: string; app?: McpApp }> {
+    const tool = mcpTool(tc.name);
+    if (mode === "plan" && !tool?.readOnly) return { text: REFUSED_PLAN };
+    const key = `mcp:${tc.name}`;
+    if (!tool?.readOnly && mode !== "yolo" && !(direct.allowed[c.cwd] ?? []).includes(key)) {
+      const chosen = await this.askUser(c, tc, args, "other", [], t("mcpAllowAlways"));
+      if (chosen === "always") (direct.allowed[c.cwd] ??= []).push(key);
+      if (!chosen) return { text: REFUSED_USER };
+    }
+    const r = await call<McpCallOut>("mcp_call", { name: tc.name, args }).catch((e) => {
+      throw new Error(mcpError(e));
+    });
+    if (r.isError) return { text: `error: ${r.text || "the tool failed"}` };
+    return { text: r.text || "(no output)", app: r.app ?? undefined };
+  }
+
+  /** The tools this conversation's AI gets now: the engine's (Code) and the MCP
+   *  servers' (Chat and Code; in plan mode only the ones that only read). */
+  private specs(c: DirectChat): ToolSpec[] | null {
+    const mode = modeOf(c);
+    const mcp = this.noTools.has(c.id) ? [] : (this.mcp.get(c.id) ?? []).filter((x) => mode !== "plan" || x.readOnly);
+    const extra = this.noTools.has(c.id) ? [] : builtinSpecs(this.skills.get(c.id) ?? [], settings.webTools);
+    const all = [...(this.tools ? toolsFor(mode) : []), ...extra, ...mcpSpecs(mcp)];
+    return all.length ? all : null;
   }
 
   /** A command: asked first unless the mode says go ahead (Everything on its own) or
@@ -486,7 +552,7 @@ export class DirectPeer {
    *  (context.ts); sums up earlier turns once when cutting old tool output isn't
    *  enough. Also shows how full the request is. */
   private async fitted(c: DirectChat): Promise<ApiMessage[]> {
-    const tools = this.tools ? toolsFor(modeOf(c)) : null;
+    const tools = this.specs(c);
     const model = this.ai.model.trim();
     const learned = limitState(this.ai.provider, model)?.limit.tpm ?? null;
     const size = budget(this.ai.provider, model, learned);
@@ -494,6 +560,10 @@ export class DirectPeer {
       const head: ApiMessage[] = [];
       // Project instructions get at most a fifth of the request (in characters).
       if (this.tools) head.push({ role: "system", content: systemPrompt(c.cwd, modeOf(c), this.project.get(c.id), settings.guard, Math.min(16_000, size * 0.8)) });
+      const remembered = memoryPrompt(!this.noTools.has(c.id) && memory.on);
+      if (remembered) head.push({ role: "system", content: remembered });
+      const skills = this.noTools.has(c.id) ? "" : skillsPrompt(this.skills.get(c.id) ?? []);
+      if (skills) head.push({ role: "system", content: skills });
       if (c.summary) head.push({ role: "system", content: `Summary of the earlier part of this conversation:\n${c.summary.text}` });
       const fixed = totalTokens(head) + (tools ? tokensOf(JSON.stringify(tools)) : 0);
       const history = c.messages.slice(c.summary?.upto ?? 0).map(forApi);
@@ -557,7 +627,7 @@ export class DirectPeer {
         model: this.ai.model.trim(),
         messages,
         url: this.ai.provider === "magnitude" ? settings.magnitudeUrl || null : null,
-        tools: this.tools ? toolsFor(modeOf(c)) : null,
+        tools: this.specs(c),
       });
       direct.records.push({
         id: `${c.id}:${c.messages.length}:${id}`,
@@ -569,6 +639,18 @@ export class DirectPeer {
       });
       return { done, reply };
     } catch (e) {
+      // Photos of earlier questions and an AI that can't read them: on without them.
+      const last = c.messages[c.messages.length - 1];
+      if (!reply && /model-no-images/.test(String((e as Error)?.message ?? e)) && !(last?.role === "user" && last.images)) {
+        let had = false;
+        for (const m of c.messages) if (m.role === "user" && m.images) (delete m.images, (had = true));
+        if (had) return this.ask(c);
+      }
+      // Chat with MCP tools, and an AI without tool use: chat on without them.
+      if (!this.tools && !reply && !this.noTools.has(c.id) && this.specs(c) && /model-no-tools/.test(String((e as Error)?.message ?? e))) {
+        this.noTools.add(c.id);
+        return this.ask(c);
+      }
       // What came in before the error stays; the question stays in the history, as
       // with Lumo Code: the next AI is asked to carry on after it.
       if (reply) c.messages.push({ role: "assistant", content: reply });
@@ -579,15 +661,15 @@ export class DirectPeer {
     }
   }
 
-  private async prompt(c: DirectChat, text: string): Promise<unknown> {
+  private async prompt(c: DirectChat, text: string, images: string[] = []): Promise<unknown> {
     try {
-      return await this.turn(c, text);
+      return await this.turn(c, text, images);
     } finally {
       await this.save(open.get(c.id) ?? c);
     }
   }
 
-  private async turn(c: DirectChat, text: string): Promise<unknown> {
+  private async turn(c: DirectChat, text: string, images: string[] = []): Promise<unknown> {
     listening ??= on<{ id: string; text: string }>("chat-delta", (d) => pieces.get(d.id)?.(d.text));
     await listening;
     this.stopped.delete(c.id);
@@ -599,7 +681,18 @@ export class DirectPeer {
       if (size !== c.size) c = await this.load(c.cwd, c.id);
     }
     if (this.tools) this.project.set(c.id, await call<ProjectContext>("engine_context", { cwd: c.cwd }).catch(() => null));
-    c.messages.push({ role: "user", content: text });
+    const mcp = await mcpTools();
+    this.mcp.set(c.id, mcp.tools);
+    const skills = await call<SkillInfo[]>("list_skills", { cwd: this.tools ? c.cwd : null }).catch(() => []);
+    this.skills.set(c.id, skills);
+    const extra = await withSkill(this.tools ? c.cwd : "", text, skills);
+    for (const p of mcp.errors) {
+      const seen = `${c.id}\n${p.server}\n${p.error}`;
+      if (this.warned.has(seen)) continue;
+      this.warned.add(seen);
+      this.update(c.id, { sessionUpdate: "notice", severity: "warning", title: t("mcpServerFailed", { server: p.server }), description: mcpError(p.error) });
+    }
+    c.messages.push({ role: "user", content: text, ...(images.length ? { images } : {}), ...(extra ? { extra } : {}) });
     void this.save(c);
     if (!c.title) {
       c.title = text.slice(0, 80);
@@ -629,7 +722,7 @@ export class DirectPeer {
         }
         const { done, reply } = asked;
         c.updated = new Date().toISOString();
-        const calls = this.tools && !done.cancelled ? done.tool_calls : [];
+        const calls = this.specs(c) && !done.cancelled ? done.tool_calls : [];
         if (!calls.length) {
           if (reply) c.messages.push({ role: "assistant", content: reply });
           return { stopReason: done.cancelled ? "cancelled" : "end_turn" };

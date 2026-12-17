@@ -9,11 +9,40 @@
 //   cargo run --example vault_cli
 //   {"cmd":"tick","root":"/sync","sessions":"/home/me/.lumo/sessions","state":"/tmp/st","device":"laptop","pass":"…","args":{}}
 
-use mindbench_lib::{engine, guard, people, sessions};
+use mindbench_lib::{engine, guard, mcp, people, sessions};
 use mindbench_lib::vault::{passphrase_changed, TickArgs, Vault};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
+
+fn mcp_cmd(cmd: &str, req: &Value) -> Result<Value, String> {
+    use tauri::async_runtime::block_on;
+    let s = |k: &str| req.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let pairs = |k: &str| -> Vec<(String, String)> {
+        req[k].as_array().into_iter().flatten().filter_map(|p| Some((p.get(0)?.as_str()?.to_string(), p.get(1)?.as_str()?.to_string()))).collect()
+    };
+    mcp::use_dev_dir(PathBuf::from(std::env::var("LUMO_HOME").map_err(|_| "LUMO_HOME not set")?).join("mindbench-mcp"));
+    fn to<T: serde::Serialize>(v: Result<T, String>) -> Result<Value, String> {
+        v.and_then(|x| serde_json::to_value(x).map_err(|e| e.to_string()))
+    }
+    match cmd {
+        "mcp_list" => to(mcp::list()),
+        "mcp_add" => to(mcp::add(&s("name"), &s("url"), &s("command"), &pairs("headers"), &pairs("env"))),
+        "mcp_remove" => to(mcp::remove(&s("name"))),
+        "mcp_enable" => to(mcp::enable(&s("name"), req["on"].as_bool().unwrap_or(true))),
+        "mcp_set_secret" => to(mcp::set_secret(&s("name"), &s("key"), &s("value"))),
+        "mcp_import_lumo" => to(mcp::import_lumo()),
+        "mcp_tools" => to(block_on(mcp::tools())),
+        "mcp_call" => to(block_on(mcp::call(&s("name"), req["args"].clone()))),
+        "mcp_app_call" => to(block_on(mcp::app_call(&s("server"), &s("name"), req["args"].clone()))),
+        "mcp_read" => to(block_on(mcp::read(&s("server"), &s("uri")))),
+        "skill_read" => to(mindbench_lib::skill_text(req["cwd"].as_str().map(String::from), s("name"), req["file"].as_str().map(String::from))),
+        "web_fetch" => to(block_on(mindbench_lib::web::web_fetch(s("url"), req["start"].as_u64().map(|n| n as usize)))),
+        "web_search" => to(block_on(mindbench_lib::web::search_with(&s("query"), None))),
+        "mcp_page" => Ok(mcp::page(&s("id")).map(|(html, csp)| json!({ "html": html, "csp": csp })).unwrap_or(Value::Null)),
+        _ => Err(format!("unknown {cmd}")),
+    }
+}
 
 fn run(req: &Value) -> Result<Value, String> {
     let s = |k: &str| req.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -45,6 +74,9 @@ fn run(req: &Value) -> Result<Value, String> {
             return serde_json::to_value(out).map_err(|e| e.to_string());
         }
         "engine_context" => return Ok(json!(engine::context(std::path::Path::new(&s("cwd"))))),
+        // MCP servers of the own engine (mcp.rs): the list in $LUMO_HOME/mindbench-mcp,
+        // secrets in a file there instead of the keyring.
+        c if c.starts_with("mcp_") || matches!(c, "skill_read" | "web_fetch" | "web_search") => return mcp_cmd(c, req),
         "guard_install" => return guard::guard_install(req["on"].as_bool().unwrap_or(false)).map(|_| Value::Null),
         // Several people in one sync folder (people.rs), as share_passphrase_set and sync_people do.
         "choose" => {

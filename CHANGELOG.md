@@ -3,6 +3,40 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
+## Unreleased
+
+- Photos on the phone: 📷 takes one with the camera, 🖼 picks up to four from the
+  gallery, and they go with the question to an AI that reads images (Gemini, the
+  `…-vl` and Gemma models). An AI that can't is skipped for that question. Images work
+  in the own engine on the computer too (📎).
+- Speaking instead of typing on the phone (🎤), with Android's own speech recognizer:
+  no AI involved.
+- Skills in the own engine: the AI loads a skill when a task fits it, and a skill
+  picked from the `/` menu goes along with the question.
+- Web pages and searching in the own engine: the AI may read pages and search the web
+  (DuckDuckGo, or Brave Search with a key). Never addresses on this computer or the
+  home network.
+- Memory across conversations: short facts about you that the AI adds when you tell
+  it something lasting, listed and editable in Settings, and shared encrypted with
+  your other devices through sync. The phone uses them too.
+- New AI: the **Lumo API**, Proton's Lumo with an API key of your own (from the API
+  page in Lumo or `lumo keys create`). Unlike signing in to Lumo, it works without
+  Lumo Code: in Mindbench's own engine and in the phone app too, where Lumo wasn't
+  possible before. Models `lumo-lite` and `lumo-max`; paid per use with the credits
+  of your Lumo Ultra, Lumo business or Proton Visionary plan.
+- Models that come and go: when a provider says a model is gone ("No endpoints
+  found", "decommissioned", "model not found"), Mindbench moves on to the next AI and
+  skips that model from then on, on the computer and the phone. OpenRouter's end dates
+  count too: a note after an answer says when a model goes, and a model past its date
+  is skipped. Settings shows it per AI, with a replacement of the same kind and cost to
+  switch to (OpenRouter's `~…-latest` names first, which follow the newest model).
+- MCP servers in Mindbench's own engine: AIs without Lumo Code can now use the tools
+  of MCP servers too, in Chat and Code: control your Home Assistant, for instance. Add
+  them under **Skills & plugins → MCP servers** (a URL or a command, tokens go to your
+  keyring) or take over Lumo Code's. Tools that only read go ahead, the others ask
+  first. Speaks both the new MCP of July 2026 and the older versions. A tool with a page
+  of its own (MCP Apps) shows it in the chat, closed off from the rest of Mindbench.
+
 ## 0.8.3
 
 - Phone: everything you set up is now under **⚙ Settings** (top right): AIs, syncing

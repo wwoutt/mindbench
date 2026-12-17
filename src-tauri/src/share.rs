@@ -130,7 +130,11 @@ pub(crate) fn passphrase() -> Result<String, String> {
 }
 
 fn read_envelope(root: &Path) -> Result<Option<Envelope>, String> {
-    match std::fs::read_to_string(root.join(FILE)) {
+    read_named(root, FILE)
+}
+
+fn read_named(root: &Path, name: &str) -> Result<Option<Envelope>, String> {
+    match std::fs::read_to_string(root.join(name)) {
         Ok(s) => serde_json::from_str(&s).map(Some).map_err(|_| "sync-bad-file".into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
@@ -149,9 +153,33 @@ pub(crate) fn opens(root: &Path, pass: &str) -> Option<bool> {
 }
 
 fn write_envelope(root: &Path, e: &Envelope) -> Result<(), String> {
-    let tmp = root.join(format!(".syncthing.{FILE}.tmp"));
+    write_named(root, FILE, e)
+}
+
+fn write_named(root: &Path, name: &str, e: &Envelope) -> Result<(), String> {
+    let tmp = root.join(format!(".syncthing.{name}.tmp"));
     std::fs::write(&tmp, serde_json::to_vec(e).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, root.join(FILE)).map_err(|e| e.to_string())
+    std::fs::rename(&tmp, root.join(name)).map_err(|e| e.to_string())
+}
+
+/// When another sealed file in `root` (memory.rs) was written, without opening it.
+pub(crate) fn sealed_ts(root: &Path, name: &str) -> Result<Option<u64>, String> {
+    Ok(read_named(root, name)?.map(|e| e.ts))
+}
+
+/// Another sealed file, opened with `pass`: its contents and when it was written.
+pub(crate) fn read_sealed(root: &Path, name: &str, pass: &str) -> Result<Option<(Vec<u8>, u64)>, String> {
+    match read_named(root, name)? {
+        Some(e) => Ok(Some((open(pass, &e)?, e.ts))),
+        None => Ok(None),
+    }
+}
+
+/// Writes another sealed file; returns its time (later than `after`).
+pub(crate) fn write_sealed(root: &Path, name: &str, pass: &str, plain: &[u8], from: &str, after: u64) -> Result<u64, String> {
+    let ts = now_ms().max(after + 1);
+    write_named(root, name, &seal(pass, plain, from, ts)?)?;
+    Ok(ts)
 }
 
 pub(crate) fn now_ms() -> u64 {

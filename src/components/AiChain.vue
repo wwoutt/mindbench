@@ -10,6 +10,8 @@ import { PROVIDERS, aiChain, settings } from "../lib/settings";
 import { sizeOf, type TaskUse } from "../lib/tasks";
 import AddAiDialog from "./AddAiDialog.vue";
 import AiCost from "./AiCost.vue";
+import ModelFate from "./ModelFate.vue";
+import { refreshEndings } from "../lib/modelWatch";
 import FreeToday from "./FreeToday.vue";
 
 const lumoProvider = ref("");
@@ -20,6 +22,7 @@ onMounted(async () => {
   lumoProvider.value = (await call<{ provider: string | null }>("lumo_config").catch(() => ({ provider: null }))).provider ?? "";
   // The model lists of every AI in the chain, for the model fields.
   for (const p of new Set([settings.provider, ...settings.backups.map((b) => b.provider)])) void loadModels(p);
+  void refreshEndings();
 });
 
 function name(p: string): string {
@@ -101,6 +104,7 @@ function move(i: number, by: number) {
           <span class="muted">{{ guess(settings.mainUse, settings.model) }}</span>
         </label>
         <AiCost :provider="real(settings.provider)" :model="settings.model" :models="modelLists[settings.provider]?.models" @use-free="(m) => (settings.model = m)" />
+        <ModelFate :provider="real(settings.provider)" :model="settings.model" :models="modelLists[settings.provider]?.models" @replace="(m) => (settings.model = m)" />
         <p v-if="state(settings.provider)" class="small" :class="state(settings.provider)!.bad ? 'bad' : 'muted'">{{ state(settings.provider)!.text }}</p>
         <p v-if="NEEDS_MODEL.has(settings.provider) && !settings.model.trim()" class="bad small">{{ t("aiModelNeeded") }}</p>
       </div>
@@ -129,6 +133,7 @@ function move(i: number, by: number) {
           <span class="muted">{{ guess(b.use, b.model) }}</span>
         </label>
         <AiCost :provider="b.provider" :model="b.model" :models="modelLists[b.provider]?.models" @use-free="(m) => (b.model = m)" />
+        <ModelFate :provider="b.provider" :model="b.model" :models="modelLists[b.provider]?.models" @replace="(m) => (b.model = m)" />
         <p v-if="state(b.provider)" class="small" :class="state(b.provider)!.bad ? 'bad' : 'muted'">{{ state(b.provider)!.text }}</p>
         <p v-if="NEEDS_MODEL.has(b.provider) && !b.model.trim()" class="bad small">{{ t("aiModelNeeded") }}</p>
       </div>

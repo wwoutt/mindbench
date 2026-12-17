@@ -44,7 +44,7 @@ const vaultState = path.join(tmpdir(), `mindbench-dev-sync-${Buffer.from(lumoHom
 let vaultProc = null;
 const vaultWaiting = [];
 async function vaultCall({ dir, device, pass, ...req }) {
-  const root = req.cmd.startsWith("guard_") || req.cmd.startsWith("engine_") || (req.cmd.startsWith("remote_") && !dir) ? "" : syncRoot(dir);
+  const root = req.cmd.startsWith("guard_") || req.cmd.startsWith("engine_") || req.cmd.startsWith("mcp_") || ["skill_read", "web_fetch", "web_search"].includes(req.cmd) || (req.cmd.startsWith("remote_") && !dir) ? "" : syncRoot(dir);
   pass ??= devPass;
   if (!pass && !["choose", "people"].includes(req.cmd)) throw "sync-no-passphrase";
   if (!vaultProc) {
@@ -90,11 +90,12 @@ function devOpen(pass, e) {
   }
 }
 
+const devMemory = { facts: [], ts: 0 };
 const devCancelled = new Set();
 let devFilesAccess = false;
 let devPhonePass = "";
 const devChatModels = (provider) =>
-  ({ groq: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "test-limit-model"], gemini: ["gemini-2.5-flash", "gemini-2.5-pro"], openrouter: ["openai/gpt-4o", "deepseek/deepseek-r1:free", "meta-llama/llama-3.3-70b-instruct:free"] })[provider] ?? [];
+  ({ groq: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "test-limit-model"], gemini: ["gemini-2.5-flash", "gemini-2.5-pro"], lumoapi: ["lumo-lite", "lumo-max"], openrouter: ["openai/gpt-4o", "deepseek/deepseek-r1:free", "meta-llama/llama-3.3-70b-instruct:free", "z-ai/glm-5.2:free", "z-ai/glm-5.3:free", "~z-ai/glm-latest:free", "nvidia/nemotron-3.5-super:free"] })[provider] ?? [];
 
 function emit(event, payload) {
   const data = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
@@ -200,13 +201,14 @@ async function getJson(url) {
 }
 
 
-const KEY_VARS = { anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY", openrouter: "OPENROUTER_API_KEY", groq: "GROQ_API_KEY", gemini: "GEMINI_API_KEY", magnitude: "MAGNITUDE_API_KEY" };
+const KEY_VARS = { anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY", openrouter: "OPENROUTER_API_KEY", groq: "GROQ_API_KEY", gemini: "GEMINI_API_KEY", magnitude: "MAGNITUDE_API_KEY", lumoapi: "LUMO_API_KEY" };
 const devKeys = new Map();
 // Same as ai.rs: free AIs Lumo Code has no provider for go into providers.json,
 // without changing what is there.
 const EXTRA_PROVIDERS = {
   groq: { base_url: "https://api.groq.com/openai/v1", api_key_env: "GROQ_API_KEY" },
   gemini: { base_url: "https://generativelanguage.googleapis.com/v1beta/openai", api_key_env: "GEMINI_API_KEY" },
+  lumoapi: { base_url: "https://lumo-api.proton.me/v1", api_key_env: "LUMO_API_KEY" },
 };
 function ensureProvider(id) {
   if (!EXTRA_PROVIDERS[id]) return;
@@ -272,7 +274,7 @@ async function fetchModels(provider, key, lumo) {
     return { models: aiModels(provider, key, lumo), note: null };
   } catch (e) {
     // No Lumo Code: the provider itself (ai.rs, chat.rs direct_models), faked here.
-    if (e === "lumo-not-found" && ["groq", "gemini", "openrouter"].includes(provider)) {
+    if (e === "lumo-not-found" && ["groq", "gemini", "openrouter", "lumoapi"].includes(provider)) {
       if (key ? key.startsWith("bad") : !devKeys.has(provider)) throw key ? "HTTP 401: Invalid API Key" : "no API key stored";
       return { models: devChatModels(provider), note: null };
     }
@@ -556,6 +558,28 @@ const commands = {
   // output and Stop doesn't reach them (the app does both).
   engine_tool: ({ cwd, name, args, preview, guard }) => vaultCall({ cmd: "engine_tool", cwd, name, args, preview, guard, pass: "-" }),
   engine_cancel: () => null,
+  // MCP servers of the own engine: the real mcp.rs, list in $LUMO_HOME/mindbench-mcp.
+  ...Object.fromEntries(
+    ["mcp_list", "mcp_add", "mcp_remove", "mcp_enable", "mcp_set_secret", "mcp_import_lumo", "mcp_tools", "mcp_call", "mcp_app_call", "mcp_read"].map((cmd) => [
+      cmd,
+      (args) => vaultCall({ ...args, cmd, pass: "-" }),
+    ]),
+  ),
+  // Skills and the web for the own engine: the real lib.rs / web.rs (no keyring: no Brave key).
+  ...Object.fromEntries(["skill_read", "web_fetch", "web_search"].map((cmd) => [cmd, (args) => vaultCall({ ...args, cmd, pass: "-" })])),
+  web_search_key: () => false,
+  // Memory in the sync folder (memory.rs), kept here: no passphrase in the dev tools.
+  memory_sync: ({ facts, known }) => {
+    devMemory.ts ||= 0;
+    if (!facts && known === devMemory.ts) return { facts: null, ts: devMemory.ts };
+    if (facts) {
+      const by = new Map(devMemory.facts.map((f) => [f.id, f]));
+      for (const f of facts) if (!by.has(f.id) || by.get(f.id).ts < f.ts) by.set(f.id, f);
+      devMemory.facts = [...by.values()].sort((a, b) => a.ts - b.ts);
+      devMemory.ts = Date.now();
+    }
+    return { facts: devMemory.facts, ts: devMemory.ts };
+  },
   engine_context: ({ cwd }) => vaultCall({ cmd: "engine_context", cwd, pass: "-" }),
   engine_sessions: ({ cwd }) => vaultCall({ cmd: "engine_sessions", cwd, pass: "-" }),
   engine_session_read: ({ cwd, id }) => vaultCall({ cmd: "engine_session_read", cwd, id, pass: "-" }),
@@ -619,6 +643,11 @@ const commands = {
   vault_usage: ({ dir, device, mine }) => vaultCall({ cmd: "usage", dir, device, mine }),
   // No network from the dev bridge: the tier is unknown.
   openrouter_free_tier: () => null,
+  // OpenRouter's end dates (chat.rs model_endings): one passed, one in five days.
+  model_endings: () => {
+    const day = (n) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+    return { "deepseek/deepseek-r1:free": day(-9), "z-ai/glm-5.2:free": day(5) };
+  },
   is_portable: () => false,
   // The phone's own chat (chat.rs), faked: no AI is called. A key starting with
   // "bad" is refused; a model with "limit" in its name answers with Groq's 429.
@@ -658,8 +687,12 @@ const commands = {
   // tool result gets a reply that quotes it; a model with "notools" refuses tools.
   chat_send: async ({ id, provider, model, messages, tools }) => {
     if (!devKeys.has(provider)) throw new Error("no API key stored");
+    // A model the provider took away, as OpenRouter says it.
+    if (model.includes("gone")) throw new Error(`HTTP 404: No endpoints found for ${model}.`);
     if (model.includes("limit"))
       throw new Error("HTTP 429: Rate limit reached for model `" + model + "` on requests per day (RPD): Limit 100, Used 100, Requested 1.");
+    // A model that reads no images, as Groq says it.
+    if (model.includes("textonly") && messages.some((m) => m.images?.length)) throw new Error("model-no-images: HTTP 400: messages[0].content must be a string");
     const lastMsg = messages[messages.length - 1] ?? {};
     if (tools?.length) {
       if (model.includes("notools")) throw new Error("model-no-tools: HTTP 400: `" + model + "` does not support tool use");
@@ -672,7 +705,8 @@ const commands = {
       }
     }
     const last = lastMsg.content ?? "";
-    const reply = `**${model}** (nep) heeft ${messages.length} bericht(en) gezien. Je vroeg: "${last}"`;
+    const photos = messages.reduce((n, m) => n + (m.images?.length ?? 0), 0);
+    const reply = `**${model}** (nep) heeft ${messages.length} bericht(en)${photos ? ` en ${photos} foto('s)` : ""} gezien. Je vroeg: "${last}"`;
     let cancelled = false;
     for (const word of reply.split(/(?<= )/)) {
       if (devCancelled.delete(id)) { cancelled = true; break; }
@@ -744,6 +778,13 @@ const commands = {
 
 http
   .createServer(async (req, res) => {
+    // An MCP tool's page, for its sandboxed frame (no Origin: it is a navigation).
+    const page = req.method === "GET" && /^\/mcpapp\/([0-9a-f]+)$/.exec(req.url ?? "");
+    if (page) {
+      const p = await vaultCall({ cmd: "mcp_page", id: page[1], pass: "-" }).catch(() => null);
+      if (!p) return res.writeHead(404).end();
+      return res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": p.csp, "Cache-Control": "no-store" }).end(p.html);
+    }
     res.setHeader("Access-Control-Allow-Origin", "http://localhost:1420");
     // Only the dev UI may call in: any other website could otherwise make the
     // browser POST here and run programs (CORS only hides the answer).

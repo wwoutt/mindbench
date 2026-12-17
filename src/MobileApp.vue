@@ -7,7 +7,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { call, openExternal } from "./lib/bridge";
-import { aiLabel, PROVIDER_NAMES, type AiEntry } from "./lib/fallback";
+import { aiLabel, KEY_PAGES, PROVIDER_NAMES, type AiEntry } from "./lib/fallback";
 import { freeAi, freeLimits } from "./lib/freeAis";
 import { t } from "./lib/i18n";
 import { allRecords, limitState } from "./lib/limits";
@@ -17,6 +17,9 @@ import {
 } from "./mobile/phone";
 import type { Remote } from "./lib/sync";
 import Markdown from "./components/Markdown.vue";
+import { photoOf } from "./lib/photos";
+import MemoryCard from "./components/MemoryCard.vue";
+import { canListen, listen } from "./mobile/speech";
 import AiCost from "./components/AiCost.vue";
 import { connectRemote, explainRemote, forgetRemote, plainHttp } from "./lib/remote";
 import { roundEvery } from "./lib/pace";
@@ -45,6 +48,9 @@ const syncSummary = computed(() => {
   if (phoneStatus.value) return `${how} · ${phoneStatus.value.text}`;
   return c.from ? `${how} · ${t("mobileSyncFrom", { from: c.from })}` : how;
 });
+/** Where to make a key for `provider`. */
+const keyPageOf = (provider: string) => freeAi(provider)?.keyPage ?? KEY_PAGES[provider];
+
 /** How the WebDAV rounds go: "Gesynct, 12 s geleden" or what's wrong since when. */
 const phoneStatus = computed(() =>
   phone.computer.url ? statusLine(remoteState.last || null, remoteState.error, remoteState.since, remoteState.network) : null);
@@ -107,12 +113,47 @@ function openNew() {
 const draft = ref("");
 const list = ref<HTMLElement | null>(null);
 
+// Photos with the next question (photos.ts): from the camera or the gallery.
+const MAX_PHOTOS = 4;
+const photos = ref<{ full: string; thumb: string }[]>([]);
+const photoError = ref("");
+async function addPhotos(ev: Event) {
+  const input = ev.target as HTMLInputElement;
+  photoError.value = "";
+  for (const f of [...(input.files ?? [])].slice(0, MAX_PHOTOS - photos.value.length)) {
+    try {
+      photos.value.push(await photoOf(f));
+    } catch {
+      photoError.value = t("mobilePhotoFailed", { name: f.name });
+    }
+  }
+  input.value = "";
+}
+
+// Speaking instead of typing (speech.ts): the text is added to the question.
+const listening = ref(false);
+async function speak() {
+  if (listening.value) return;
+  listening.value = true;
+  photoError.value = "";
+  try {
+    const said = (await listen(t("locale"))).trim();
+    if (said) draft.value = draft.value.trim() ? `${draft.value.trimEnd()} ${said}` : said;
+  } catch {
+    photoError.value = t("mobileNoSpeech");
+  } finally {
+    listening.value = false;
+  }
+}
+
 async function submit() {
-  const text = draft.value.trim();
+  const text = draft.value.trim() || (photos.value.length ? t("mobilePhotoAsk") : "");
   if (!text || !chat.value || phone.busy[chat.value.id]) return;
   draft.value = "";
+  const taken = photos.value;
+  photos.value = [];
   const c = chat.value;
-  await send(c, text);
+  await send(c, text, undefined, taken);
   // On the computer too (phone.ts shareChat).
   void shareChat(c);
 }
@@ -487,6 +528,7 @@ const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", m
           </div>
           <span class="m-chevron" aria-hidden="true">›</span>
         </div>
+        <MemoryCard read-only :synced="null" class="m-memory" />
         <div class="m-label">{{ t("mobileAbout") }}</div>
         <div class="m-item">
           <div class="m-item-title">Mindbench {{ apkUpdate.current }}</div>
@@ -523,12 +565,31 @@ const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", m
           <div v-if="m.role === 'assistant'" class="muted small">{{ m.ai }}</div>
           <Markdown v-if="m.role === 'assistant'" :text="m.content || '…'" />
           <div v-else class="m-text">{{ m.content }}</div>
+          <div v-if="m.images?.length" class="m-photos">
+            <img v-for="(src, j) in m.images" :key="j" :src="src" alt="" />
+          </div>
         </div>
       </div>
+      <div v-if="photos.length || photoError" class="m-photos m-taken">
+        <span v-for="(p, j) in photos" :key="j" class="m-photo">
+          <img :src="p.thumb" alt="" />
+          <button type="button" class="icon-btn" :aria-label="t('delete')" @click="photos.splice(j, 1)">✕</button>
+        </span>
+        <span v-if="photoError" class="bad small">{{ photoError }}</span>
+      </div>
       <form class="m-compose" @submit.prevent="submit">
+        <span class="m-photo-btns">
+          <label class="icon-btn" :class="{ off: photos.length >= MAX_PHOTOS }" :aria-label="t('mobilePhotoTake')">
+            📷<input type="file" accept="image/*" capture="environment" hidden :disabled="photos.length >= MAX_PHOTOS" @change="addPhotos" />
+          </label>
+          <label class="icon-btn" :class="{ off: photos.length >= MAX_PHOTOS }" :aria-label="t('mobilePhotoPick')">
+            🖼<input type="file" accept="image/*" multiple hidden :disabled="photos.length >= MAX_PHOTOS" @change="addPhotos" />
+          </label>
+        </span>
+        <button v-if="canListen()" type="button" class="icon-btn" :class="{ off: listening }" :aria-label="t('mobileSpeak')" @click="speak">🎤</button>
         <textarea v-model="draft" rows="2" :placeholder="t('mobileAsk')" />
         <button v-if="phone.busy[chat.id]" type="button" class="btn" @click="stop(chat)">{{ t("mobileStop") }}</button>
-        <button v-else type="submit" class="btn primary" :disabled="!draft.trim()">{{ t("mobileSend") }}</button>
+        <button v-else type="submit" class="btn primary" :disabled="!draft.trim() && !photos.length">{{ t("mobileSend") }}</button>
       </form>
     </section>
 
@@ -616,8 +677,8 @@ const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", m
               <input v-model.trim="phone.computer.magnitudeUrl" type="url" autocomplete="off" spellcheck="false" :placeholder="t('aiServerUrl')" />
             </template>
             <p v-else class="small">
-              {{ t("aiFreeKey", { name: PROVIDER_NAMES[adding.provider] }) }}
-              <a v-if="freeAi(adding.provider)?.keyPage" href="#" @click.prevent="openExternal(freeAi(adding.provider)!.keyPage!)">{{ t("mobileGetKey") }}</a>
+              {{ adding.provider === "lumoapi" ? t("aiLumoApiKeyPhone") : t("aiFreeKey", { name: PROVIDER_NAMES[adding.provider] }) }}
+              <a v-if="keyPageOf(adding.provider)" href="#" @click.prevent="openExternal(keyPageOf(adding.provider)!)">{{ t("mobileGetKey") }}</a>
             </p>
             <input v-model="adding.key" type="password" autocomplete="off" :placeholder="adding.provider === 'magnitude' ? t('aiServerKey') : t('mobileKey')" />
             <div class="m-row">
@@ -740,4 +801,14 @@ const time = (ts: number) => new Date(ts).toLocaleString([], { day: "numeric", m
 .m-compose { display: flex; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); align-items: flex-end; }
 .m-compose textarea { flex: 1; font-size: 16px; padding: 10px; resize: none; }
 .icon-btn { font-size: 20px; min-width: 40px; min-height: 40px; }
+.m-photo-btns { display: flex; flex-direction: column; }
+.m-photo-btns label { display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.m-compose .off { opacity: 0.4; }
+.m-memory { margin: 12px; }
+.m-photos { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.m-photos img { max-width: 120px; max-height: 120px; border-radius: 6px; object-fit: cover; }
+.m-taken { padding: 6px 12px 0; align-items: center; }
+.m-photo { position: relative; }
+.m-photo img { width: 64px; height: 64px; }
+.m-photo button { position: absolute; top: -8px; right: -8px; min-width: 28px; min-height: 28px; font-size: 14px; background: var(--bg); border-radius: 50%; }
 </style>

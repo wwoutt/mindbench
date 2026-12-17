@@ -27,10 +27,19 @@ export const PROVIDER_NAMES: Record<string, string> = {
   openrouter: "OpenRouter",
   groq: "Groq",
   gemini: "Gemini",
+  lumoapi: "Lumo API",
   magnitude: "Magnitude",
   ollama: "Ollama",
   lmstudio: "LM Studio",
   mock: "Mock",
+};
+
+/** Where to make an API key, for providers without a free plan in freeAis.ts. */
+export const KEY_PAGES: Record<string, string> = {
+  anthropic: "https://console.anthropic.com/settings/keys",
+  openai: "https://platform.openai.com/api-keys",
+  openrouter: "https://openrouter.ai/keys",
+  lumoapi: "https://proton.me/support/lumo-api-get-started",
 };
 
 /** "Claude (claude-sonnet-4-5)", "Lumo", or `fallback` for Lumo Code's own setting. */
@@ -40,7 +49,7 @@ export function aiLabel(e: AiEntry, fallback = "Lumo Code"): string {
 }
 
 /** Providers that have no default model: Lumo Code needs `--model` for them. */
-export const NEEDS_MODEL = new Set(["anthropic", "openai", "openrouter", "groq", "gemini", "magnitude", "ollama", "lmstudio"]);
+export const NEEDS_MODEL = new Set(["anthropic", "openai", "openrouter", "groq", "gemini", "lumoapi", "magnitude", "ollama", "lmstudio"]);
 
 const OUT_OF_TOKENS =
   /HTTP (402|429)\b|insufficient[_ ](credits|quota|funds|balance)|exceeded your (current )?quota|credit balance is too low|out of (tokens|credits)|(usage|token|daily|weekly|monthly|plan) limit|limit (reached|exceeded)|quota|billing|needs a plan that includes the Lumo API|is on the free plan|rate.?limit/i;
@@ -48,7 +57,12 @@ const OUT_OF_TOKENS =
 const NOT_SET_UP =
   /HTTP (401|403)\b|invalid (x-)?api[_ -]?key|incorrect api key|api key (is )?(missing|not set|invalid)|needs [A-Z_]+_API_KEY|needs an? api[_ -]?key|no api key|unauthori[sz]ed|authentication|not signed in|sign in to|model-no-tools/i;
 
-export type SwitchReason = "limit" | "setup";
+/** The model itself is gone: retired, removed, or never there. Not a bare HTTP 404,
+ *  which a wrong server address gives too. */
+const GONE =
+  /no endpoints found(?! that support)|\bmodel[_ ](not[_ ]found|decommissioned|deprecated|retired)\b|has been (decommissioned|deprecated|removed|retired)|is not a valid model|no longer (available|supported|served)|\bmodels?\b(?:[^\n.]|\.(?=\S)){0,80}?\b(is not found|was not found|does not exist|not found)/i;
+
+export type SwitchReason = "limit" | "setup" | "gone";
 
 /** AIs Lumo Code can't work with: Gemini's OpenAI layer sometimes sends a tool
  *  call's arguments as `{}` and then whole, and Lumo Code (0.6.6) glues them into
@@ -58,6 +72,12 @@ export const lumoTrips = (e: { provider: string }) => e.provider === "gemini";
 
 /** Why this error means "try the next AI", or null when it doesn't. */
 export function switchReason(message: string): SwitchReason | null {
+  // The model can't do this (tools, images): another AI can; the model isn't gone.
+  if (/\bmodel-no-tools\b/.test(message)) return "setup";
+  // Photos: the phone skips such an AI for that question only (phone.ts); in a
+  // conversation on the computer the error says to pick one that reads them.
+  if (/\bmodel-no-images\b/.test(message)) return null;
+  if (GONE.test(message)) return "gone";
   if (OUT_OF_TOKENS.test(message)) return "limit";
   if (NOT_SET_UP.test(message)) return "setup";
   return null;

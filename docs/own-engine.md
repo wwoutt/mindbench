@@ -155,10 +155,46 @@ note (`model-no-tools`, step 1).
 - README: what the own engine can and can't do yet, the modes, undo, the guard.
 - CHANGELOG, then a release when you say so.
 
+### 11. MCP servers — done
+`mcp.rs`: Mindbench's own list (`mcp.json` in its data folder, the `mcpServers` form),
+secrets as `${secret:NAME}` in the keyring, servers taken over from Lumo Code's list on
+request. A command (stdio) or a URL (Streamable HTTP); each is asked `server/discover`
+with the 2026-07-28 `_meta` first, and anything else gets the older `initialize`
+handshake (with `Mcp-Session-Id` over HTTP, started again on a 404). Over HTTP the
+2026-07-28 headers (`Mcp-Method`, `Mcp-Name`, `Mcp-Param-*` for `x-mcp-header`
+arguments, Base64 for other characters) and answers as JSON or an event stream. Tools
+go to the AI as `mcp__server__tool` (at most 64 characters) in Chat and Code; reading
+ones (`readOnlyHint`) run without asking, the others ask unless the mode is Yolo, plan
+mode only offers the reading ones. A server's request for input (MRTR, elicitation,
+sampling) is refused. MCP Apps: a tool's `ui://` page is read once, served under
+`mcpapp://` with its own Content-Security-Policy (from `_meta.ui.csp`, strict without)
+in a frame with `sandbox="allow-scripts allow-forms"`, and spoken to with the
+`ui/…` postMessage protocol (`McpApp.vue`); its tool calls (only tools offered to apps)
+ask first. Tested with `tools/mcp-test-server.mjs` (both versions, stdio and HTTP,
+sessions, tokens) in `mcp.rs`'s tests and the dev UI.
+
+### 12. Web, skills, memory, images — done
+`web.rs`: `web_fetch` (HTML to text with links, 30,000 characters per part, 3 MB at
+most) and `web_search` (DuckDuckGo's page without scripts, or Brave's API with a key in
+the keyring). Only public addresses: every host is resolved and checked (loopback,
+private, link-local, CGNAT, ULA, mapped IPv4), at every redirect, and the checked
+address is the one connected to (no DNS rebinding). `skill_read` in `lib.rs`: a skill
+from `list_skills` by name, its SKILL.md with a list of its files, or one file inside
+its folder. `memory.rs`: facts in `mindbench-memory.enc` in your space of the sync
+folder, sealed like `share.rs` (Argon2id + XChaCha20-Poly1305), merged by id and time
+with deletions kept; not opened when its time hasn't changed. `builtins.ts` gives the
+AI `skill`, `web_search`, `web_fetch`, `remember` and `forget` (all without asking;
+they only read, or change only the memory, which the user sees). Images: user messages
+carry `images` (data addresses) that `chat.rs` sends as `image_url` parts; a refusal
+becomes `model-no-images`. The phone skips such an AI for that question; on the
+computer the error says to pick another. Android's speech recognizer through a
+`@JavascriptInterface` in `MainActivity.kt` (`RecognizerIntent`, no permission).
+
 ## Not in the first version
 
-MCP servers, plugins and skills, web fetch, images, sub-agents. These stay Lumo
-Code only for now.
+Plugins and sub-agents stay Lumo Code only for now. MCP: OAuth sign-in, answering a
+server's questions, and the phone app. Web and skills on the phone (its chats use no
+tools). Images aren't kept in a conversation's file.
 
 ## Risks
 

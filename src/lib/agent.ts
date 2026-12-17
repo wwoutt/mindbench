@@ -36,6 +36,7 @@ import {
 } from "./transcript";
 import { agentLaunch, aiChain, settings } from "./settings";
 import { aiLabel, lumoTrips, retryNotice, switchOnRetry, switchReason, type AiEntry } from "./fallback";
+import { daysLeft, isGone, noteGone } from "./modelWatch";
 import { notePlanError, refreshUsageSoon, usage } from "./usage";
 import { firstWithRoom, nextAi, noteLimitError } from "./limits";
 import { costOf } from "./freeAis";
@@ -239,6 +240,8 @@ export class AgentConnection {
   /** Remembers a limit error of the AI this process runs (see limits.ts). */
   noteLimit(text: string) {
     noteLimitError(this.ai.provider || usage.provider, this.ai.model.trim() || usage.model, text);
+    // A model that is gone is skipped from now on (modelWatch.ts).
+    noteGone(this.ai, text);
   }
 
   get hasNextAi(): boolean {
@@ -248,7 +251,7 @@ export class AgentConnection {
   /** An AI this process doesn't move on to by itself: Lumo Code can't work with it
    *  (see `lumoTrips`; the own engine can). */
   unfit(e: AiEntry): boolean {
-    return (!engine.direct && lumoTrips(e)) || (settings.paidUse === "no" && this.paid(e));
+    return (!engine.direct && lumoTrips(e)) || (settings.paidUse === "no" && this.paid(e)) || isGone(e);
   }
 
   /** Whether this AI costs money per use (Lumo Code's own setting counts as the
@@ -265,6 +268,8 @@ export class AgentConnection {
 
   /** Paid AIs said yes to, per conversation: "<session>/<provider>/<model>". */
   private paidOk = new Set<string>();
+  /** AIs whose end date was mentioned, per day (modelWatch.ts). */
+  private endWarned = new Set<string>();
 
   /** Why this turn isn't sent to the AI in use, or null: it is paid and the
    *  settings say never, or ask and the answer is no. */
@@ -356,7 +361,8 @@ export class AgentConnection {
     await this.useAi(this.nextAi());
     const to = aiLabel(this.ai, t("lumoSetting"));
     await this.loadSession(s.id);
-    addNotice(s.state, "warning", t("aiSwitched", { from, to }), why);
+    const gone = switchReason(why) === "gone";
+    addNotice(s.state, "warning", t(gone ? "aiGoneSwitched" : "aiSwitched", { from, to }), gone ? `${why}\n${t("aiGoneHint")}` : why);
     await this.prompt(s, t("aiContinue"));
   }
 
@@ -692,6 +698,13 @@ export class AgentConnection {
       // Who answered: the own engine's AI for its conversations, else the one in use.
       const by = (this.ownIds.has(s.id) ? this.own?.ai : null) ?? this.ai;
       stampAnswer(s.state, t("answeredBy", { ai: aiLabel(by, t("lumoSetting")), cost: this.costWord(by) || "?" }));
+      // Its model stops soon (OpenRouter's end date): say so once a day.
+      const left = daysLeft(by);
+      const warned = `${by.provider}/${by.model.trim()}/${new Date().toDateString()}`;
+      if (left !== null && left <= 14 && !this.endWarned.has(warned)) {
+        this.endWarned.add(warned);
+        addNotice(s.state, "info", t("aiEnding", { ai: aiLabel(by, t("lumoSetting")), days: left }), t("aiEndingHint"));
+      }
       refreshUsageSoon();
       if (Date.now() - started >= LONG_TASK_MS) {
         const title = this.sessionList.find((x) => x.sessionId === s.id)?.title ?? text;

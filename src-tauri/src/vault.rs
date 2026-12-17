@@ -90,7 +90,7 @@ pub(crate) struct Key {
     key: [u8; 32],
 }
 
-fn random_hex(bytes: usize) -> String {
+pub(crate) fn random_hex(bytes: usize) -> String {
     let mut b = vec![0u8; bytes];
     OsRng.fill_bytes(&mut b);
     hex(&b)

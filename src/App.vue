@@ -23,6 +23,7 @@ import SearchView from "./components/SearchView.vue";
 import DevicesView from "./components/DevicesView.vue";
 import { deleteEverywhere, startSync, sync } from "./lib/sync";
 import { keepServerAddresses } from "./lib/ai";
+import { refreshEndings } from "./lib/modelWatch";
 import { keepGuard } from "./lib/guard";
 import CommandPalette, { type Command } from "./components/CommandPalette.vue";
 import { actionFor, keysOf, type Action } from "./lib/shortcuts";
@@ -257,6 +258,7 @@ async function retry() {
 onMounted(async () => {
   window.addEventListener("keydown", onKey);
   startUpdateChecks();
+  void refreshEndings();
   keepServerAddresses();
   keepGuard();
   lumoFound.value = await call<string | null>("lumo_path", { lumo: settings.lumoPath || null });

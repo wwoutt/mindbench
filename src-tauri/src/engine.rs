@@ -283,7 +283,7 @@ pub fn engine_cancel(id: String) {
 }
 
 /// Ends the command and everything it started.
-fn kill_tree(child: &mut std::process::Child) {
+pub(crate) fn kill_tree(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
         let group = format!("-{}", child.id());

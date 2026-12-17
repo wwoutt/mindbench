@@ -14,4 +14,4 @@ export const engine = reactive({ direct: false });
 export const useDirect = (choice: string, lumoFound: boolean) => choice === "mindbench" || (choice !== "lumo" && !lumoFound);
 
 /** The AIs Mindbench can talk to itself (chat.rs `direct`). */
-export const DIRECT_PROVIDERS = ["groq", "gemini", "openrouter", "openai", "magnitude", "ollama", "lmstudio"];
+export const DIRECT_PROVIDERS = ["groq", "gemini", "openrouter", "openai", "lumoapi", "magnitude", "ollama", "lmstudio"];
