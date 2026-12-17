@@ -3,7 +3,7 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
-## Unreleased
+## 0.9.1
 
 - AIs with little room per request (Groq's free models) work again with many MCP
   tools, skills or remembered facts: MCP tools that don't fit are left out for that AI
