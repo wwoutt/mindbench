@@ -44,7 +44,7 @@ const vaultState = path.join(tmpdir(), `mindbench-dev-sync-${Buffer.from(lumoHom
 let vaultProc = null;
 const vaultWaiting = [];
 async function vaultCall({ dir, device, pass, ...req }) {
-  const root = req.cmd.startsWith("guard_") || req.cmd.startsWith("engine_") || req.cmd.startsWith("mcp_") || ["skill_read", "web_fetch", "web_search"].includes(req.cmd) || (req.cmd.startsWith("remote_") && !dir) ? "" : syncRoot(dir);
+  const root = req.cmd.startsWith("guard_") || req.cmd.startsWith("engine_") || req.cmd.startsWith("mcp_") || ["skill_read", "web_fetch", "web_search", "github_save"].includes(req.cmd) || (req.cmd.startsWith("remote_") && !dir) ? "" : syncRoot(dir);
   pass ??= devPass;
   if (!pass && !["choose", "people"].includes(req.cmd)) throw "sync-no-passphrase";
   if (!vaultProc) {
@@ -288,6 +288,7 @@ async function fetchModels(provider, key, lumo) {
   }
 }
 
+let githubAttempt = 0;
 const commands = {
   lumo_path: ({ lumo }) => findLumo(lumo),
   agent_start: ({ id, cwd, args, env, lumo }) => {
@@ -565,6 +566,16 @@ const commands = {
       (args) => vaultCall({ ...args, cmd, pass: "-" }),
     ]),
   ),
+  // Signing in to GitHub: a made-up code; "typing it in" takes 3 s, then the real
+  // github.rs stores a made-up token (cancel stops the wait).
+  github_login_start: () => ({ userCode: "WDJB-MJHT", verificationUri: "https://github.com/login/device", deviceCode: "dev", interval: 1, expiresIn: 900 }),
+  github_login_finish: async () => {
+    const attempt = (githubAttempt += 0);
+    await new Promise((r) => setTimeout(r, 3000));
+    if (attempt !== githubAttempt) throw "github-cancelled";
+    return vaultCall({ cmd: "github_save", token: "gho_not_real", pass: "-" });
+  },
+  github_login_cancel: () => void githubAttempt++,
   // Skills and the web for the own engine: the real lib.rs / web.rs (no keyring: no Brave key).
   ...Object.fromEntries(["skill_read", "web_fetch", "web_search"].map((cmd) => [cmd, (args) => vaultCall({ ...args, cmd, pass: "-" })])),
   web_search_key: () => false,

@@ -21,6 +21,7 @@ pub mod people;
 pub mod guard;
 pub mod mcp;
 pub mod web;
+pub mod github;
 pub mod memory;
 pub mod engine;
 pub mod sessions;
@@ -519,6 +520,9 @@ pub fn run() {
             create_skill,
             skill_read,
             web::web_fetch,
+            github::github_login_start,
+            github::github_login_finish,
+            github::github_login_cancel,
             web::web_search,
             web::web_search_key,
             memory::memory_sync,

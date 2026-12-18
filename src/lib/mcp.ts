@@ -15,6 +15,8 @@ export interface McpServer {
   disabled: boolean;
   /** Secrets it needs that aren't stored in Mindbench yet. */
   missing: string[];
+  /** All its secrets, to put in a new one. */
+  secrets: string[];
 }
 
 export interface McpTool {
@@ -92,7 +94,11 @@ export function mcpError(e: unknown): string {
     "mcp-bad-url": "mcpBadUrl",
     "mcp-no-target": "mcpNoTarget",
     "mcp-server-off": "mcpServerOff",
+    "github-no-app": "githubNoApp",
+    "github-denied": "githubDenied",
+    "github-expired": "githubExpired",
   };
+  if (s === "github-cancelled") return "";
   return codes[s] ? t(codes[s]) : s;
 }
 

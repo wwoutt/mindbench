@@ -3,6 +3,14 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
+## Unreleased
+
+- **Sign in with GitHub** (Skills & plugins → MCP servers): a short code to type in on
+  github.com instead of making a token; it sets up GitHub's MCP server, reading repos,
+  issues and pull requests, and doesn't expire.
+- 🔑 **New token** at an MCP server: put in a new token when the old one expired,
+  without removing and adding the server again.
+
 ## 0.9.1
 
 - AIs with little room per request (Groq's free models) work again with many MCP

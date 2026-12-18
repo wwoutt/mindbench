@@ -65,6 +65,11 @@ fn place_of(app: &tauri::AppHandle) -> Result<&'static Place, String> {
     place()
 }
 
+/// Sets up where the list is, for callers outside this file (github.rs).
+pub fn ready(app: &tauri::AppHandle) -> Result<(), String> {
+    place_of(app).map(|_| ())
+}
+
 fn list_file() -> Result<PathBuf, String> {
     Ok(place()?.dir.join("mcp.json"))
 }
@@ -122,6 +127,7 @@ fn secret_set(server: &str, key: &str, value: Option<&str>) -> Result<(), String
     let account = secret_account(server, key);
     if place()?.dev {
         let (file, mut map) = dev_secrets()?;
+        let _ = std::fs::create_dir_all(&place()?.dir);
         match value {
             Some(v) => map.insert(account, json!(v)),
             None => map.remove(&account),
@@ -159,6 +165,13 @@ fn resolve(server: &str, text: &str) -> Result<String, String> {
 
 /// The `${secret:…}` names in a server's settings that have no value stored.
 fn missing(server: &str, cfg: &Value) -> Vec<String> {
+    let mut found = secret_names(cfg);
+    found.retain(|k| secret_get(server, k).is_none());
+    found
+}
+
+/// All `${secret:…}` names in a server's settings.
+fn secret_names(cfg: &Value) -> Vec<String> {
     fn walk(v: &Value, found: &mut Vec<String>) {
         match v {
             Value::String(s) => {
@@ -178,7 +191,6 @@ fn missing(server: &str, cfg: &Value) -> Vec<String> {
     walk(cfg, &mut found);
     found.sort();
     found.dedup();
-    found.retain(|k| secret_get(server, k).is_none());
     found
 }
 
@@ -229,6 +241,8 @@ pub struct ServerInfo {
     pub disabled: bool,
     /// Secrets it needs that aren't stored in Mindbench yet.
     pub missing: Vec<String>,
+    /// All its secrets, to put in a new one (a token that expired).
+    pub secrets: Vec<String>,
 }
 
 pub fn list() -> Result<Vec<ServerInfo>, String> {
@@ -244,7 +258,7 @@ pub fn list() -> Result<Vec<ServerInfo>, String> {
             } else {
                 ("other", String::new())
             };
-            ServerInfo { name: name.clone(), kind, target, disabled: cfg.get("disabled").and_then(Value::as_bool).unwrap_or(false), missing: missing(name, cfg) }
+            ServerInfo { name: name.clone(), kind, target, disabled: cfg.get("disabled").and_then(Value::as_bool).unwrap_or(false), missing: missing(name, cfg), secrets: secret_names(cfg) }
         })
         .collect())
 }
@@ -309,16 +323,7 @@ pub fn add(name: &str, url: &str, command: &str, headers: &[(String, String)], e
 pub fn remove(name: &str) -> Result<(), String> {
     let mut list = read_list()?;
     if let Some(cfg) = list.remove(name) {
-        let mut all = missing(name, &cfg);
-        // `missing` leaves out the stored ones: find those too.
-        let text = cfg.to_string();
-        let mut rest = text.as_str();
-        while let Some(i) = rest.find("${secret:") {
-            let Some(j) = rest[i..].find('}') else { break };
-            all.push(rest[i + 9..i + j].to_string());
-            rest = &rest[i + j + 1..];
-        }
-        for key in all {
+        for key in secret_names(&cfg) {
             let _ = secret_set(name, &key, None);
         }
     }
@@ -342,7 +347,10 @@ pub fn set_secret(name: &str, key: &str, value: &str) -> Result<(), String> {
     if !read_list()?.contains_key(name) {
         return Err("mcp-unknown-server".into());
     }
-    secret_set(name, key, Some(value))
+    let value = value.trim();
+    // A bare token for an Authorization header: as a bearer token.
+    let bearer = format!("Bearer {value}");
+    secret_set(name, key, Some(if key == "authorization" && !value.contains(' ') { &bearer } else { value }))
 }
 
 #[derive(Serialize)]

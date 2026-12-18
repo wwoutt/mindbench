@@ -178,6 +178,16 @@ Code, without Lumo Code.
 - **Taking over Lumo Code's servers**: one button copies the ones Mindbench doesn't
   have. Their secrets stay with Lumo Code; Mindbench asks for them once. Lumo Code's
   own connectors (without a URL or command) can't be started by Mindbench.
+- **GitHub**: **Sign in with GitHub** shows a short code and opens github.com, where
+  you type it in. The token goes to your keyring and doesn't expire (take it back under
+  GitHub → Settings → Applications). It sets up GitHub's own server
+  (`https://api.githubcopilot.com/mcp/`) reading only repos, issues and pull requests
+  (`X-MCP-Toolsets`, `X-MCP-Readonly` in its headers; few enough tools for a free AI).
+  If you already have that server, it gets the new token. GitHub's sign-in gives
+  access to all your repos; for only some, make a fine-grained token yourself and
+  use it as the `Authorization: Bearer …` header instead.
+- **A new token**: 🔑 **New token** at a server replaces a stored secret, for one that
+  expired. A bare token for Authorization becomes `Bearer <token>` by itself.
 - **Home Assistant**: turn on the *Model Context Protocol Server* integration, make a
   long-lived access token in your profile (Security), and add URL
   `http://<your HA>:8123/api/mcp` with header `Authorization: Bearer <token>`.

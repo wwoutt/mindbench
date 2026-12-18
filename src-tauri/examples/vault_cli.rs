@@ -32,6 +32,7 @@ fn mcp_cmd(cmd: &str, req: &Value) -> Result<Value, String> {
         "mcp_enable" => to(mcp::enable(&s("name"), req["on"].as_bool().unwrap_or(true))),
         "mcp_set_secret" => to(mcp::set_secret(&s("name"), &s("key"), &s("value"))),
         "mcp_import_lumo" => to(mcp::import_lumo()),
+        "github_save" => to(mindbench_lib::github::save(&s("token"))),
         "mcp_tools" => to(block_on(mcp::tools())),
         "mcp_call" => to(block_on(mcp::call(&s("name"), req["args"].clone()))),
         "mcp_app_call" => to(block_on(mcp::app_call(&s("server"), &s("name"), req["args"].clone()))),
@@ -76,7 +77,7 @@ fn run(req: &Value) -> Result<Value, String> {
         "engine_context" => return Ok(json!(engine::context(std::path::Path::new(&s("cwd"))))),
         // MCP servers of the own engine (mcp.rs): the list in $LUMO_HOME/mindbench-mcp,
         // secrets in a file there instead of the keyring.
-        c if c.starts_with("mcp_") || matches!(c, "skill_read" | "web_fetch" | "web_search") => return mcp_cmd(c, req),
+        c if c.starts_with("mcp_") || matches!(c, "skill_read" | "web_fetch" | "web_search" | "github_save") => return mcp_cmd(c, req),
         "guard_install" => return guard::guard_install(req["on"].as_bool().unwrap_or(false)).map(|_| Value::Null),
         // Several people in one sync folder (people.rs), as share_passphrase_set and sync_people do.
         "choose" => {
