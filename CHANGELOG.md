@@ -3,7 +3,7 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
-## Unreleased
+## 0.9.2
 
 - **Sign in with GitHub** (Skills & plugins → MCP servers): a short code to type in on
   github.com instead of making a token; it sets up GitHub's MCP server, reading repos,
