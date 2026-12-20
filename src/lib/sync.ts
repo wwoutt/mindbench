@@ -186,8 +186,15 @@ let skipCwd: string | null = null;
 let chatCwd: string | null = null;
 let timer: ReturnType<typeof setInterval> | undefined;
 let running: Promise<void> | null = null;
+/** The local step of a round (vault_tick), which writes the conversation files. */
+let ticking: Promise<unknown> | null = null;
 /** When the last round started, and the last sign of activity (pace.ts). */
 let lastRound = 0;
+/** When the last round ended well. */
+let lastDone = 0;
+/** A turn waits for a whole round (the server's part included) only when the last
+ *  one is older than this; else only for the local step. */
+const FRESH_MS = 10_000;
 let lastActivity = Date.now();
 const active = () => (lastActivity = Date.now());
 /** Turns running here, per session (a switch to the next AI nests a turn). */
@@ -254,10 +261,17 @@ export function syncNow(): Promise<void> {
           saveSettings();
         }
       }
+      const device = await deviceName();
       const args = { places: places(), chat: chatCwd, skip: skipCwd, locked: [...turns.keys()] };
-      apply(await call<Tick>("vault_tick", { dir: settings.syncDir, device: await deviceName(), args }));
+      ticking = call<Tick>("vault_tick", { dir: settings.syncDir, device, args });
+      try {
+        apply((await ticking) as Tick);
+      } finally {
+        ticking = null;
+      }
       await shareRound();
       if (settings.syncUrl) await mirrorRemote(settings.syncUrl, settings.syncUser, true);
+      lastDone = Date.now();
     } catch (e) {
       sync.error = String(e);
     } finally {
@@ -287,13 +301,17 @@ function markBusy(id: string, on: boolean): void {
     .catch(() => {});
 }
 
-// Before a turn: let a running round finish, so the file is up to date and isn't
-// touched while Lumo Code writes; refuse while another device is at it.
+// Before a turn: the file mustn't be touched while Lumo Code writes, so wait for a
+// round's local step; and for the whole round (what the server has) only when the
+// last one is a while ago: rounds come every few seconds while you are at it, so
+// waiting for the server each time would only hold up the answer. Refuse while
+// another device is at it.
 turnHooks.before = async (s) => {
   active();
   const n = turns.get(s.id) ?? 0;
   if (n === 0) {
-    await running;
+    if (Date.now() - lastDone > FRESH_MS) await running;
+    else await ticking?.catch(() => {});
     if (sync.remoteBusy[s.id]) return t("syncBusyElsewhere", { device: sync.remoteBusy[s.id] });
     markBusy(s.id, true);
     heartbeats.set(s.id, setInterval(() => markBusy(s.id, true), HEARTBEAT_MS));

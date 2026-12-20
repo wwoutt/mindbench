@@ -100,16 +100,28 @@ mod imp {
 #[cfg(mobile)]
 pub(crate) use imp::init;
 
+/// Secrets read before, so a question to an AI doesn't wait for the keyring (a D-Bus
+/// round trip with its own key exchange on Linux) each time. Only this app changes
+/// them, through `set` and `delete` below. Not in tests, which switch keyrings.
+static CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = std::sync::LazyLock::new(Default::default);
+
 /// The secret stored under `user`, if any (empty counts as none).
 pub(crate) fn get(user: &str) -> Option<String> {
-    imp::get(user).filter(|v| !v.is_empty())
+    if let Some(v) = CACHE.lock().unwrap().get(user).filter(|_| !cfg!(test)) {
+        return Some(v.clone());
+    }
+    let v = imp::get(user).filter(|v| !v.is_empty())?;
+    CACHE.lock().unwrap().insert(user.to_string(), v.clone());
+    Some(v)
 }
 
 pub(crate) fn set(user: &str, value: &str) -> Result<(), String> {
+    CACHE.lock().unwrap().remove(user);
     imp::set(user, value)
 }
 
 /// Removes it; fine when there was none.
 pub(crate) fn delete(user: &str) -> Result<(), String> {
+    CACHE.lock().unwrap().remove(user);
     imp::delete(user)
 }

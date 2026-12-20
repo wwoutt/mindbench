@@ -7,6 +7,7 @@ import { settings } from "../lib/settings";
 import { band, limitRows, usage as totals } from "../lib/usage";
 import LimitBars from "./LimitBars.vue";
 import { call } from "../lib/bridge";
+import { warmLocalAi } from "../lib/localAi";
 import { formatBytes, matchFiles, MAX_IMAGE, MAX_TEXT, mentionAt, mentionsIn, readAttachment, type Attachment } from "../lib/attachments";
 
 export interface SkillInfo {
@@ -68,7 +69,7 @@ interface Suggestion {
   label: string;
   description: string;
   insert: string;
-  kind: "command" | "skill" | "file";
+  kind: "command" | "skill" | "prompt" | "file";
 }
 
 const mention = computed(() => (props.cwd ? mentionAt(text.value, caret.value) : null));
@@ -92,12 +93,11 @@ const suggestions = computed<Suggestion[]>(() => {
     insert: "/" + c.name + " ",
     kind: "command" as const,
   }));
-  const skills = props.skills.map((s) => ({
-    label: s.name,
-    description: s.description,
-    insert: `Use the skill \`${s.name}\`: `,
-    kind: "skill" as const,
-  }));
+  const skills = props.skills.map((s) =>
+    s.scope.startsWith("prompt")
+      ? { label: "/" + s.name, description: s.description, insert: "/" + s.name + " ", kind: "prompt" as const }
+      : { label: s.name, description: s.description, insert: `Use the skill \`${s.name}\`: `, kind: "skill" as const },
+  );
   return [...cmds, ...skills].filter((s) => s.label.toLowerCase().replace(/^\//, "").includes(q)).slice(0, 12);
 });
 
@@ -228,7 +228,7 @@ defineExpose({ focus: () => area.value?.focus() });
         :class="{ on: i === picked }"
         @mousedown.prevent="choose(s)"
       >
-        <span class="suggest-kind">{{ s.kind === "skill" ? t("skills") : s.kind === "file" ? "@" : "" }}</span>
+        <span class="suggest-kind">{{ s.kind === "skill" ? t("skills") : s.kind === "prompt" ? t("prompts") : s.kind === "file" ? "@" : "" }}</span>
         <span class="suggest-label">{{ s.label }}</span>
         <span class="suggest-desc">{{ s.description }}</span>
       </button>
@@ -247,7 +247,7 @@ defineExpose({ focus: () => area.value?.focus() });
       v-model="text"
       rows="1"
       :placeholder="t(chat ? 'chatPlaceholder' : 'placeholder')"
-      @input="autosize(); trackCaret()"
+      @input="autosize(); trackCaret(); warmLocalAi()"
       @keyup="trackCaret"
       @click="trackCaret"
       @keydown="onKey"

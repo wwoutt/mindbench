@@ -7,7 +7,7 @@ vi.mock("./agent", () => ({ AgentConnection: class {}, errorMessage: String }));
 vi.mock("./settings", () => ({ settings: {} }));
 vi.mock("./limits", () => ({ chainStates: () => [], startLimitSharing: vi.fn(), updateLimits: vi.fn() }));
 
-const { band, fmtTokens, isPlanError, limitRows, parseKeys, parseWhoami, summarise, usage, weekStart } = await import("./usage");
+const { band, cardRows, fmtTokens, isPlanError, limitRows, parseKeys, parseWhoami, summarise, todayPerAi, usage, weekStart } = await import("./usage");
 
 describe("parsing lumo output", () => {
   it("reads whoami", () => {
@@ -91,5 +91,32 @@ describe("limit bars", () => {
 
   it("bands", () => {
     expect([band(null), band(10), band(80), band(95)]).toEqual(["none", "ok", "warn", "full"]);
+  });
+});
+
+describe("the small usage card", () => {
+  const row = (id: string, pct: number | null) => ({ id, label: id, pct, reset: "", detail: "" });
+
+  it("shows a free AI's limit only once it is half used, at most three", () => {
+    const rows = [row("lumo-x", null), row("free-groq-day", 7), row("free-a-day", 60), row("free-b-day", 95), row("free-c-day", 80), row("free-d-day", 55), row("free-e-day", null), row("day", null), row("week", null)];
+    expect(cardRows(rows).map((r) => r.id)).toEqual(["lumo-x", "free-a-day", "free-b-day", "free-c-day"]);
+    // A budget for the day: its bar stays.
+    expect(cardRows([row("day", 20), row("week", null)]).map((r) => r.id)).toEqual(["day"]);
+  });
+
+  it("adds up today per AI, most first", () => {
+    const s = summarise(
+      [
+        { ts: Date.now(), provider: "groq", input: 900, output: 100 },
+        { ts: Date.now(), provider: "gemini", input: 20_000, output: 1_000 },
+        { ts: Date.now(), provider: "groq", input: 500, output: 0 },
+        { ts: Date.now() - 3 * 86_400_000, provider: "anthropic", input: 5_000, output: 0 },
+      ],
+      new Date(),
+    );
+    expect(todayPerAi(s.todayByProvider)).toEqual([
+      { name: "Gemini", tokens: 21_000, calls: 1 },
+      { name: "Groq", tokens: 1_500, calls: 2 },
+    ]);
   });
 });

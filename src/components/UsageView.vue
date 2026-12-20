@@ -12,6 +12,9 @@ import FreeToday from "./FreeToday.vue";
 const UPGRADE_URL = "https://account.proton.me/lumo/dashboard";
 const busy = ref(false);
 const rows = computed(() => limitRows(t, settings));
+// Free AIs unused today without a known limit: folded into one line.
+const idle = computed(() => rows.value.filter((r) => r.idle));
+const inUse = computed(() => rows.value.filter((r) => !r.idle));
 
 function setBudget(key: "dailyBudget" | "weeklyBudget", value: string) {
   settings[key] = Math.max(0, Math.round(Number(value.replace(/[^\d]/g, "")) || 0));
@@ -73,7 +76,11 @@ const emit = defineEmits<{ localModel: [] }>();
         <h2>{{ t("limitsHeader") }} · {{ usage.provider || "lumo" }}</h2>
       </div>
       <FreeToday />
-      <LimitBars :rows="rows" />
+      <LimitBars :rows="inUse" />
+      <details v-if="idle.length" class="idle-ais">
+        <summary class="muted">{{ t("limitsIdleAll", { n: idle.length }) }}</summary>
+        <LimitBars :rows="idle" />
+      </details>
       <details class="budgets">
         <summary>{{ t("budgetsTitle") }}</summary>
         <div class="row wrap">

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 const MAX_BYTES: usize = 3 * 1024 * 1024;
 /// Characters of a page per call; `start` gives the next part.
-const PART: usize = 30_000;
+const PART: usize = 20_000;
 const BRAVE_ACCOUNT: &str = "web:brave";
 
 #[derive(Serialize, Debug, PartialEq)]

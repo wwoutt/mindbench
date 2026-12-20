@@ -89,6 +89,16 @@ fn read_list() -> Result<Map<String, Value>, String> {
     read_file(&list_file()?)
 }
 
+/// The servers the own engine uses: your list, plus your Lumo Code plugins' servers
+/// (plugins.rs). Yours win when a name is the same, as in Lumo Code.
+fn running_list() -> Result<Map<String, Value>, String> {
+    let mut list = read_list()?;
+    for (name, cfg) in crate::plugins::mcp_servers() {
+        list.entry(name).or_insert(cfg);
+    }
+    Ok(list)
+}
+
 fn write_list(servers: Map<String, Value>) -> Result<(), String> {
     let file = list_file()?;
     if let Some(dir) = file.parent() {
@@ -251,7 +261,7 @@ pub fn list() -> Result<Vec<ServerInfo>, String> {
         .map(|(name, cfg)| {
             let s = |k: &str| cfg.get(k).and_then(Value::as_str).unwrap_or("").to_string();
             let (kind, target) = if !s("url").is_empty() {
-                ("url", s("url"))
+                ("url", shown_url(&s("url")))
             } else if !s("command").is_empty() {
                 let args: Vec<&str> = cfg.get("args").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
                 ("command", std::iter::once(s("command").as_str()).chain(args).collect::<Vec<_>>().join(" "))
@@ -261,6 +271,18 @@ pub fn list() -> Result<Vec<ServerInfo>, String> {
             ServerInfo { name: name.clone(), kind, target, disabled: cfg.get("disabled").and_then(Value::as_bool).unwrap_or(false), missing: missing(name, cfg), secrets: secret_names(cfg) }
         })
         .collect())
+}
+
+/// An address as shown in the list: its scheme, host and the start of its path, so
+/// a webhook's secret id isn't on screen ("https://ha.example/api/webhook/…").
+fn shown_url(url: &str) -> String {
+    let Ok(u) = url::Url::parse(url) else { return "…".into() };
+    let parts: Vec<&str> = u.path().split('/').filter(|p| !p.is_empty()).collect();
+    if parts.len() <= 2 && u.query().is_none() {
+        return u.to_string();
+    }
+    let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
+    format!("{}://{}{port}/{}/…", u.scheme(), u.host_str().unwrap_or(""), parts.iter().take(2).copied().collect::<Vec<_>>().join("/"))
 }
 
 /// Adds a server: a URL with headers, or a command line with environment
@@ -294,6 +316,11 @@ pub fn add(name: &str, url: &str, command: &str, headers: &[(String, String)], e
         cfg.insert("url".into(), json!(url));
         let mut h = Map::new();
         for (k, v) in headers.iter().filter(|(k, _)| !k.trim().is_empty()) {
+            // A token as a header's name (pasted without "Name:") would sit in the
+            // list in the open, and the server would refuse it anyway.
+            if k.trim().len() > 64 || !k.trim().chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                return Err("mcp-bad-header".into());
+            }
             keep(k.trim().to_string(), v.trim(), &mut h)?;
         }
         if !h.is_empty() {
@@ -816,7 +843,7 @@ async fn conn_for(name: &str, cfg: &Value) -> Result<Arc<Conn>, String> {
 }
 
 fn server_cfg(name: &str) -> Result<Value, String> {
-    let cfg = read_list()?.remove(name).ok_or("mcp-unknown-server")?;
+    let cfg = running_list()?.remove(name).ok_or("mcp-unknown-server")?;
     if cfg.get("disabled").and_then(Value::as_bool) == Some(true) {
         return Err("mcp-server-off".into());
     }
@@ -982,7 +1009,7 @@ fn export(server: &str, tool: &Value, web: bool) -> Option<Tool> {
 /// The tools of every server that's on, each server at the same time. A server that
 /// fails is named in `errors`; the others still count.
 pub async fn tools() -> Result<Tools, String> {
-    let names: Vec<String> = read_list()?.into_iter().filter(|(_, c)| c.get("disabled").and_then(Value::as_bool) != Some(true)).map(|(n, _)| n).collect();
+    let names: Vec<String> = running_list()?.into_iter().filter(|(_, c)| c.get("disabled").and_then(Value::as_bool) != Some(true)).map(|(n, _)| n).collect();
     let jobs: Vec<_> = names.into_iter().map(|n| tauri::async_runtime::spawn(async move { (n.clone(), server_tools(&n).await) })).collect();
     let mut out = Tools::default();
     let mut map = HashMap::new();
@@ -998,6 +1025,24 @@ pub async fn tools() -> Result<Tools, String> {
             }
             Err(error) => out.errors.push(Problem { server, error }),
         }
+    }
+    // Your plugins' and extensions' command tools (plugins.rs runs them). An MCP
+    // tool of the same name wins.
+    for t in crate::plugins::command_tools() {
+        let fn_name = fn_name(&t.plugin.name, &t.name);
+        if map.contains_key(&fn_name) {
+            continue;
+        }
+        out.tools.push(Tool {
+            fn_name,
+            server: t.plugin.name.clone(),
+            name: t.name.clone(),
+            title: t.name.clone(),
+            description: format!("[{}] {}", t.plugin.name, t.description).trim().to_string(),
+            schema: clean_schema(t.parameters.as_ref()),
+            read_only: t.read_only,
+            app: false,
+        });
     }
     *NAMES.lock().unwrap() = map;
     Ok(out)
@@ -1096,8 +1141,13 @@ pub struct CallOut {
 }
 
 /// A tool call of the AI (its name for the tool, see `fn_name`).
-pub async fn call(fn_name: &str, args: Value) -> Result<CallOut, String> {
+/// A plugin's command tool runs in `cwd`, the chat's project folder.
+pub async fn call(fn_name: &str, args: Value, cwd: Option<&str>) -> Result<CallOut, String> {
     if NAMES.lock().unwrap().get(fn_name).is_none() {
+        if let Some(r) = crate::plugins::call_tool(fn_name, &args, cwd).await {
+            let (text, is_error) = r?;
+            return Ok(CallOut { text, is_error, app: None });
+        }
         tools().await?;
     }
     let (server, name) = NAMES.lock().unwrap().get(fn_name).cloned().ok_or_else(|| format!("there is no tool {fn_name} (any more)"))?;
@@ -1258,9 +1308,9 @@ mod commands {
     }
 
     #[tauri::command]
-    pub async fn mcp_call(app: AppHandle, name: String, args: Value) -> Result<CallOut, String> {
+    pub async fn mcp_call(app: AppHandle, name: String, args: Value, cwd: Option<String>) -> Result<CallOut, String> {
         place_of(&app)?;
-        call(&name, args).await
+        call(&name, args, cwd.as_deref()).await
     }
 
     #[tauri::command]
@@ -1291,6 +1341,10 @@ mod tests {
         assert!(long.starts_with("mcp__server__xxx"));
         assert_ne!(long, fn_name("server", &"x".repeat(81)));
         assert!(is_secret("Authorization") && is_secret("HA_TOKEN") && !is_secret("REGION"));
+        assert_eq!(shown_url("https://ha.example/api/webhook/mcp_0123abcd"), "https://ha.example/api/webhook/…");
+        assert_eq!(shown_url("http://ha.local:8123/api/mcp"), "http://ha.local:8123/api/mcp");
+        assert_eq!(shown_url("https://api.githubcopilot.com/mcp/"), "https://api.githubcopilot.com/mcp/");
+        assert_eq!(shown_url("https://x.example/mcp?key=geheim"), "https://x.example/mcp/…");
     }
 
     #[test]
@@ -1374,7 +1428,7 @@ mod tests {
         assert!(!names.iter().any(|n| n.ends_with("__app_only")));
 
         // The modern one: no handshake; its page comes along.
-        let out = rt(call("mcp__new__light", json!({ "room": "hall", "on": true }))).unwrap();
+        let out = rt(call("mcp__new__light", json!({ "room": "hall", "on": true }), None)).unwrap();
         assert_eq!(out.text, "hall light on (2026-07-28)");
         let app = out.app.expect("a page");
         let (html, policy) = page(&app.id).unwrap();
@@ -1382,10 +1436,10 @@ mod tests {
         assert_eq!(serve(&format!("/{}", app.id)).0, 200);
         assert_eq!(serve("/nope").0, 404);
         // The older one, after `initialize`; its token reached it.
-        assert_eq!(rt(call("mcp__old__light", json!({ "room": "hall", "on": false }))).unwrap().text, "hall light off (2025-06-18, token ok)");
+        assert_eq!(rt(call("mcp__old__light", json!({ "room": "hall", "on": false }), None)).unwrap().text, "hall light off (2025-06-18, token ok)");
         // A tool error is a result, not a failure; asking for input is refused.
-        assert!(rt(call("mcp__new__fails", json!({}))).unwrap().is_error);
-        assert!(rt(call("mcp__new__asks", json!({}))).err().unwrap().contains("more input"));
+        assert!(rt(call("mcp__new__fails", json!({}), None)).unwrap().is_error);
+        assert!(rt(call("mcp__new__asks", json!({}), None)).err().unwrap().contains("more input"));
         // Only for the page: refused to the AI, allowed to the page.
         assert!(rt(app_call("new", "app_only", json!({}))).is_ok());
         assert!(rt(call_on("new", "app_only", json!({}), "model")).is_err());
@@ -1400,8 +1454,8 @@ mod tests {
         let all = rt(tools()).unwrap();
         assert_eq!(all.errors.len(), 1, "{:?}", all.errors.iter().map(|e| &e.error).collect::<Vec<_>>());
         assert!(all.errors[0].server == "webbad" && all.errors[0].error.starts_with("mcp-refused: HTTP 401"));
-        assert_eq!(rt(call("mcp__web__light", json!({ "room": "café", "on": true }))).unwrap().text, "café light on (2026-07-28, region café)");
-        assert_eq!(rt(call("mcp__webold__light", json!({ "room": "hall", "on": true }))).unwrap().text, "hall light on (2025-06-18, token ok)");
+        assert_eq!(rt(call("mcp__web__light", json!({ "room": "café", "on": true }), None)).unwrap().text, "café light on (2026-07-28, region café)");
+        assert_eq!(rt(call("mcp__webold__light", json!({ "room": "hall", "on": true }), None)).unwrap().text, "hall light on (2025-06-18, token ok)");
 
         // Off, then on again; a missing secret is named.
         enable("web", false).unwrap();

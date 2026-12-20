@@ -74,6 +74,71 @@ export function fit(messages: ApiMessage[], room: number, keep = 2): { messages:
   return { messages: out, fits: totalTokens(out) <= room };
 }
 
+/** Tool output in history above this many tokens gets the older results cut
+ *  (`fit`, all but the last `SOFT_KEEP`), with every AI: the whole history goes with
+ *  each step, so a long read stays a cost on every step after it, also with an AI
+ *  whose window could take it all (Gemini: a million tokens). */
+export const SOFT_ROOM = 24_000;
+export const SOFT_KEEP = 4;
+/** Tool output of questions before the last one is cut to this many characters. */
+const FOLD_OLD = 800;
+/** Tools that only read: when the same call comes again, its older result goes. */
+const READS = new Set(["read_file", "list_dir", "find_files", "search", "web_fetch", "web_search", "skill", "load_tools"]);
+
+/** Leaves out what the AI no longer needs, before every request, whatever room it
+ *  has (so also on an AI with a large window):
+ *  - the result of a reading call that was made again later (the same file read
+ *    again, the same search): only the newest stays;
+ *  - tool output of the questions before the last one, cut to FOLD_OLD characters:
+ *    the AI used it and answered; it can run the tool again. The last question and
+ *    the current one keep theirs, as follow-ups mostly go on with those.
+ *  - in those questions, long texts in the AI's own calls (a file it wrote).
+ *  The same history comes out the same each step, so an AI's prompt cache holds. */
+export function fold(messages: ApiMessage[]): ApiMessage[] {
+  const call = new Map<string, string>();
+  for (const m of messages) if (m.role === "assistant") for (const tc of m.tool_calls ?? []) if (READS.has(tc.name)) call.set(tc.id, `${tc.name}\n${canonical(tc.arguments)}`);
+  const newest = new Map<string, number>();
+  messages.forEach((m, i) => m.role === "tool" && call.has(m.tool_call_id) && newest.set(call.get(m.tool_call_id)!, i));
+  const users = messages.flatMap((m, i) => (m.role === "user" ? [i] : []));
+  const keepFrom = users.length >= 2 ? users[users.length - 2] : 0;
+  return messages.map((m, i) => {
+    if (m.role !== "tool") {
+      if (i < keepFrom && m.role === "assistant" && m.tool_calls?.some((tc) => tc.arguments.length > FOLD_OLD))
+        return { ...m, tool_calls: m.tool_calls.map((tc) => ({ ...tc, arguments: foldArgs(tc.arguments) })) };
+      return m;
+    }
+    const key = call.get(m.tool_call_id);
+    if (key !== undefined && newest.get(key) !== i) return { role: "tool", tool_call_id: m.tool_call_id, content: "[the same call was made again later; see its newer result]" };
+    if (i < keepFrom && m.content.length > FOLD_OLD) return { role: "tool", tool_call_id: m.tool_call_id, content: shorten(m.content, FOLD_OLD) };
+    return m;
+  });
+}
+
+/** A call's arguments with long texts (a whole file written, a big edit) left out,
+ *  still as JSON. */
+function foldArgs(args: string): string {
+  if (args.length <= FOLD_OLD) return args;
+  try {
+    const v = JSON.parse(args);
+    if (!v || typeof v !== "object" || Array.isArray(v)) return args;
+    for (const [k, x] of Object.entries(v)) if (typeof x === "string" && x.length > 300) v[k] = `[… ${x.length} characters, left out]`;
+    return JSON.stringify(v);
+  } catch {
+    return args;
+  }
+}
+
+/** Arguments as the same text however the AI wrote them (spaces, key order). */
+function canonical(args: string): string {
+  try {
+    const v = JSON.parse(args || "{}");
+    if (v && typeof v === "object" && !Array.isArray(v)) return JSON.stringify(Object.keys(v).sort().map((k) => [k, v[k]]));
+  } catch {
+    // Not JSON: as written.
+  }
+  return args.trim();
+}
+
 /** The last resort when even `fit` and a summary aren't enough (one huge tool
  *  result, or a small model): cuts every tool result, the newest too, to an equal
  *  share of what's left. */

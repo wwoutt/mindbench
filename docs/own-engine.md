@@ -43,7 +43,7 @@ which the loop in step 2 answers by asking again.
 
 ### 2. Read-only tools (Code in "plan" mode) — done
 `engine.rs` (`list_dir`, `find_files`, `search`, `read_file`, inside the project
-folder, symbolic links checked, secret files refused, output cut at 30 000
+folder, symbolic links checked, secret files refused, output cut at 20 000
 characters), the tool specs and instructions in `engine.ts`, the loop in `direct.ts`
 (at most 25 tool rounds, Stop between and during rounds, broken arguments go back to
 the AI as an error, Groq's `tool_use_failed` asked again once). Code opens without
@@ -97,8 +97,13 @@ the Lumo Code hook).
 `context.ts`: about four characters a token; the budget per request is 75% of the
 model's context window (known models by name, 32k otherwise, 8k for Ollama and LM
 Studio) and, on a free plan, 85% of the tokens per minute (learned from a limit error
-first, else `freeAis.ts`), minus 2,000 for the reply. Over budget: all but the last two
-tool results are cut to 1,500 and then 300 characters. Still over and there are earlier
+first, else `freeAis.ts`), minus 2,000 for the reply. Before every request, whatever
+the budget (`fold`): the result of a reading call made again later (same file, same
+search) is replaced by a note, and in the questions before the last one tool output
+is cut to 800 characters and long texts in the AI's own calls (a file written) are
+left out. History over 24,000 tokens (`SOFT_ROOM`): all but the last four tool results
+are cut to 1,500 and then 300 characters, on every AI. Over budget: all but the last
+two, the same way. Still over and there are earlier
 turns: the AI for light work (else this one) sums them up, stored as `summary` on the
 conversation; requests then send the summary and the turns after it. Still over (one
 huge result): every tool result is cut to an equal share. The context meter shows the
@@ -174,7 +179,7 @@ ask first. Tested with `tools/mcp-test-server.mjs` (both versions, stdio and HTT
 sessions, tokens) in `mcp.rs`'s tests and the dev UI.
 
 ### 12. Web, skills, memory, images — done
-`web.rs`: `web_fetch` (HTML to text with links, 30,000 characters per part, 3 MB at
+`web.rs`: `web_fetch` (HTML to text with links, 20,000 characters per part, 3 MB at
 most) and `web_search` (DuckDuckGo's page without scripts, or Brave's API with a key in
 the keyring). Only public addresses: every host is resolved and checked (loopback,
 private, link-local, CGNAT, ULA, mapped IPv4), at every redirect, and the checked
@@ -190,9 +195,21 @@ becomes `model-no-images`. The phone skips such an AI for that question; on the
 computer the error says to pick another. Android's speech recognizer through a
 `@JavascriptInterface` in `MainActivity.kt` (`RecognizerIntent`, no permission).
 
+## Plugins
+
+`plugins.rs` reads your Lumo Code plugins from `$LUMO_HOME/config.json` (folder:
+`path`, else `$LUMO_HOME/plugins/<name>`, where `lumo plugin add` clones or unpacks
+them) and extensions from `$LUMO_HOME/extensions`, fills in options (defaults,
+`${ENV}`; a required one missing leaves the plugin out) and gives the rest of the
+engine: skills and prompt templates (`list_skills` in lib.rs), MCP servers
+(`mcp::running_list`, yours win on a name), command tools (listed with the MCP tools as
+`mcp__<plugin>__<tool>`, so they share the asking and the cards; `call_tool` runs them)
+and hooks (`plugin_hooks`, read by `hooks.ts`, run by `direct.ts`). Project plugins and
+`ui` stay with Lumo Code; so does `turn_end`.
+
 ## Not in the first version
 
-Plugins and sub-agents stay Lumo Code only for now. MCP: OAuth sign-in, answering a
+Sub-agents stay Lumo Code only for now. MCP: OAuth sign-in, answering a
 server's questions, and the phone app. Web and skills on the phone (its chats use no
 tools). Images aren't kept in a conversation's file.
 

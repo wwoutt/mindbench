@@ -1,0 +1,402 @@
+[
+ {
+  "text": "Wat doet de functie classifyTask?",
+  "kind": "light"
+ },
+ {
+  "text": "Leg uit hoe de sync werkt",
+  "kind": "light"
+ },
+ {
+  "text": "Waarom krijg ik een 401 van de API?",
+  "kind": "light"
+ },
+ {
+  "text": "Hernoem de variabele tmp naar result in main.rs",
+  "kind": "light"
+ },
+ {
+  "text": "Vertaal deze foutmelding naar het Engels",
+  "kind": "light"
+ },
+ {
+  "text": "Vat het README samen",
+  "kind": "light"
+ },
+ {
+  "text": "Welke versie van Vue gebruiken we?",
+  "kind": "light"
+ },
+ {
+  "text": "Zet een komma achter regel 12",
+  "kind": "light"
+ },
+ {
+  "text": "Waar staat de instelling voor de taal?",
+  "kind": "light"
+ },
+ {
+  "text": "Hoe start ik de dev-server?",
+  "kind": "light"
+ },
+ {
+  "text": "Typfout in de titel: 'Instelingen' moet 'Instellingen' zijn",
+  "kind": "light"
+ },
+ {
+  "text": "Wat betekent deze foutmelding: cannot borrow as mutable",
+  "kind": "light"
+ },
+ {
+  "text": "Kan ik dit bestand veilig verwijderen?",
+  "kind": "light"
+ },
+ {
+  "text": "Geef een voorbeeld van een fetch met timeout",
+  "kind": "light"
+ },
+ {
+  "text": "Schrijf een commitbericht voor deze wijziging",
+  "kind": "light"
+ },
+ {
+  "text": "Voeg een regel commentaar toe boven de functie",
+  "kind": "light"
+ },
+ {
+  "text": "Welke bestanden gebruiken de bridge?",
+  "kind": "light"
+ },
+ {
+  "text": "Formatteer dit JSON-bestand",
+  "kind": "light"
+ },
+ {
+  "text": "Is deze regex juist voor e-mailadressen?",
+  "kind": "light"
+ },
+ {
+  "text": "Wat is het verschil tussen ref en reactive?",
+  "kind": "light"
+ },
+ {
+  "text": "Maak de knoptekst 'Opslaan' in plaats van 'Bewaar'",
+  "kind": "light"
+ },
+ {
+  "text": "Hoeveel tests zijn er?",
+  "kind": "light"
+ },
+ {
+  "text": "Zoek waar MAX_OUT gebruikt wordt",
+  "kind": "light"
+ },
+ {
+  "text": "Verander de standaard timeout van 120 naar 60 seconden",
+  "kind": "light"
+ },
+ {
+  "text": "Wie heeft dit bestand het laatst gewijzigd?",
+  "kind": "light"
+ },
+ {
+  "text": "What does this function return?",
+  "kind": "light"
+ },
+ {
+  "text": "Explain the difference between let and const",
+  "kind": "light"
+ },
+ {
+  "text": "Rename getUser to fetchUser in api.ts",
+  "kind": "light"
+ },
+ {
+  "text": "Translate the error messages in i18n.ts to German",
+  "kind": "light"
+ },
+ {
+  "text": "Summarize the changes in the last commit",
+  "kind": "light"
+ },
+ {
+  "text": "Fix the typo in the README",
+  "kind": "light"
+ },
+ {
+  "text": "Which port does the dev server use?",
+  "kind": "light"
+ },
+ {
+  "text": "How do I run only one test?",
+  "kind": "light"
+ },
+ {
+  "text": "Add a comment explaining this regex",
+  "kind": "light"
+ },
+ {
+  "text": "Is this SQL query safe from injection?",
+  "kind": "light"
+ },
+ {
+  "text": "Where is the config file loaded?",
+  "kind": "light"
+ },
+ {
+  "text": "Change the button color to blue",
+  "kind": "light"
+ },
+ {
+  "text": "What's the latest version of Tauri?",
+  "kind": "light"
+ },
+ {
+  "text": "Format this file with prettier",
+  "kind": "light"
+ },
+ {
+  "text": "Why is this variable undefined here?",
+  "kind": "light"
+ },
+ {
+  "text": "Bump the version to 1.2.3 in package.json",
+  "kind": "light"
+ },
+ {
+  "text": "List the dependencies we use",
+  "kind": "light"
+ },
+ {
+  "text": "Can you explain what a mutex is?",
+  "kind": "light"
+ },
+ {
+  "text": "Give me a one-line shell command to count lines in all .ts files",
+  "kind": "light"
+ },
+ {
+  "text": "Remove the unused import in main.ts",
+  "kind": "light"
+ },
+ {
+  "text": "Wat zijn de nieuwste ontwikkelingen in AI?",
+  "kind": "light"
+ },
+ {
+  "text": "Schrijf een korte beschrijving van de app in het Engels",
+  "kind": "light"
+ },
+ {
+  "text": "Hoe heet de functie die de chat opslaat?",
+  "kind": "light"
+ },
+ {
+  "text": "Make the error message friendlier",
+  "kind": "light"
+ },
+ {
+  "text": "Check whether this date format is ISO 8601",
+  "kind": "light"
+ },
+ {
+  "text": "Bouw een instellingenpagina met tabbladen voor de telefoonapp",
+  "kind": "heavy"
+ },
+ {
+  "text": "Refactor de sync-code zodat WebDAV en de map dezelfde interface gebruiken",
+  "kind": "heavy"
+ },
+ {
+  "text": "De tests falen na de laatste wijziging, zoek uit waarom en los het op",
+  "kind": "heavy"
+ },
+ {
+  "text": "Voeg ondersteuning toe voor Ollama als provider, met tests",
+  "kind": "heavy"
+ },
+ {
+  "text": "Herschrijf de router in Rust in plaats van TypeScript",
+  "kind": "heavy"
+ },
+ {
+  "text": "Maak een nieuwe functie: export van gesprekken naar PDF",
+  "kind": "heavy"
+ },
+ {
+  "text": "Migreer van Vue 2 naar Vue 3",
+  "kind": "heavy"
+ },
+ {
+  "text": "Er zit een geheugenlek in de app na een uur, spoor het op",
+  "kind": "heavy"
+ },
+ {
+  "text": "Ontwerp een plugin-systeem voor extensies",
+  "kind": "heavy"
+ },
+ {
+  "text": "Schrijf unit tests voor alle functies in context.ts",
+  "kind": "heavy"
+ },
+ {
+  "text": "Splits direct.ts op in kleinere modules",
+  "kind": "heavy"
+ },
+ {
+  "text": "Implementeer inloggen met GitHub via de device flow",
+  "kind": "heavy"
+ },
+ {
+  "text": "De app crasht op Android bij het draaien van het scherm, repareer dat",
+  "kind": "heavy"
+ },
+ {
+  "text": "Zorg dat alle teksten in de app vertaald kunnen worden naar het Duits",
+  "kind": "heavy"
+ },
+ {
+  "text": "Voeg een donkere modus toe aan de hele app",
+  "kind": "heavy"
+ },
+ {
+  "text": "Optimaliseer het opstarten, het duurt nu 8 seconden",
+  "kind": "heavy"
+ },
+ {
+  "text": "Maak een CI-workflow die voor Linux, Windows en macOS bouwt",
+  "kind": "heavy"
+ },
+ {
+  "text": "Bouw een zoekfunctie over alle gesprekken met een index",
+  "kind": "heavy"
+ },
+ {
+  "text": "Los de race condition in de sync op",
+  "kind": "heavy"
+ },
+ {
+  "text": "Vervang de keyring-opslag door versleutelde bestanden",
+  "kind": "heavy"
+ },
+ {
+  "text": "Zet de hele codebase om naar strict TypeScript",
+  "kind": "heavy"
+ },
+ {
+  "text": "Maak een REST API voor de takenlijst met database",
+  "kind": "heavy"
+ },
+ {
+  "text": "Debug waarom de streaming soms halverwege stopt",
+  "kind": "heavy"
+ },
+ {
+  "text": "Voeg offline-ondersteuning toe met een wachtrij voor berichten",
+  "kind": "heavy"
+ },
+ {
+  "text": "Herstructureer de mappen van het project",
+  "kind": "heavy"
+ },
+ {
+  "text": "Build a dashboard page that shows usage per day with charts",
+  "kind": "heavy"
+ },
+ {
+  "text": "Refactor the auth module to use dependency injection",
+  "kind": "heavy"
+ },
+ {
+  "text": "Implement pagination for the conversation list",
+  "kind": "heavy"
+ },
+ {
+  "text": "The build fails on Windows, figure out why and fix it",
+  "kind": "heavy"
+ },
+ {
+  "text": "Add end-to-end tests for the login flow",
+  "kind": "heavy"
+ },
+ {
+  "text": "Migrate the database from SQLite to Postgres",
+  "kind": "heavy"
+ },
+ {
+  "text": "Design the architecture for a multi-user version",
+  "kind": "heavy"
+ },
+ {
+  "text": "Write a parser for the Lumo Code session format with tests",
+  "kind": "heavy"
+ },
+ {
+  "text": "Port the Android app to iOS",
+  "kind": "heavy"
+ },
+ {
+  "text": "Find and fix the memory leak in the WebSocket handler",
+  "kind": "heavy"
+ },
+ {
+  "text": "Add a plugin API with hooks before and after each tool call",
+  "kind": "heavy"
+ },
+ {
+  "text": "Rewrite the markdown renderer to support streaming",
+  "kind": "heavy"
+ },
+ {
+  "text": "Create a new settings screen for the phone app",
+  "kind": "heavy"
+ },
+ {
+  "text": "Implement retry with exponential backoff across all network calls",
+  "kind": "heavy"
+ },
+ {
+  "text": "Fix the flaky tests in the sync suite",
+  "kind": "heavy"
+ },
+ {
+  "text": "Add OAuth sign-in for Google and Microsoft",
+  "kind": "heavy"
+ },
+ {
+  "text": "Make the app work offline and sync later",
+  "kind": "heavy"
+ },
+ {
+  "text": "Split the monolith into separate services",
+  "kind": "heavy"
+ },
+ {
+  "text": "Set up end-to-end encryption for synced conversations",
+  "kind": "heavy"
+ },
+ {
+  "text": "Investigate why the CPU usage spikes when idle and fix it",
+  "kind": "heavy"
+ },
+ {
+  "text": "Add support for images in the chat, including upload and preview",
+  "kind": "heavy"
+ },
+ {
+  "text": "Convert the project from npm to pnpm workspaces and fix the build",
+  "kind": "heavy"
+ },
+ {
+  "text": "Upgrade Tauri from v1 to v2",
+  "kind": "heavy"
+ },
+ {
+  "text": "Implement undo and redo for all edits",
+  "kind": "heavy"
+ },
+ {
+  "text": "Write a migration script that converts old settings to the new format",
+  "kind": "heavy"
+ }
+]

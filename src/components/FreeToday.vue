@@ -11,11 +11,13 @@ const left = computed(() => freeToday(aiChain(settings)));
 </script>
 
 <template>
-  <p class="small free-today" :class="{ compact }">
-    <template v-if="left.ais">
-      {{ t("freeToday", { requests: left.requests, tokens: fmtTokens(left.tokens), n: left.ais }) }}
-      <span v-if="left.unknown" class="muted">{{ t("freeTodayUnknown", { n: left.unknown }) }}</span>
-    </template>
-    <span v-else class="muted">{{ t("freeTodayNone") }}</span>
+  <p v-if="!left.ais" class="small free-today muted" :class="{ compact }">{{ t("freeTodayNone") }}</p>
+  <!-- The small card names the AIs without a known limit itself (UsageCard). -->
+  <p v-else-if="compact" v-show="left.counted" class="small free-today compact" :title="t('freeToday', { requests: left.requests, tokens: fmtTokens(left.tokens), n: left.counted })">
+    {{ t("freeTodayShort", { requests: left.requests }) }}
+  </p>
+  <p v-else class="small free-today">
+    <template v-if="left.counted">{{ t("freeToday", { requests: left.requests, tokens: fmtTokens(left.tokens), n: left.counted }) }}</template>
+    <span v-if="left.unknown" class="muted">{{ left.counted ? " " : "" }}{{ t("freeTodayUnknown", { n: left.unknown }) }}</span>
   </p>
 </template>

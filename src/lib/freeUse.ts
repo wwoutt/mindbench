@@ -46,14 +46,15 @@ export function aiStatus(e: Pick<AiEntry, "provider" | "model">, records: UseRec
 }
 
 /** The free allowance left today over the whole chain: each allowance counted once
- *  (OpenRouter's free models share one), and how many free AIs have no published
- *  daily limit. */
+ *  (OpenRouter's free models share one), how many free AIs have no published
+ *  daily limit (`unknown`) and how many the amounts are of (`counted`). */
 export function freeToday(chain: Pick<AiEntry, "provider" | "model">[], records: UseRecord[] = allRecords(), now = new Date()) {
   const seen = new Set<string>();
   let ais = 0;
   let requests = 0;
   let tokens = 0;
   let unknown = 0;
+  let counted = 0;
   for (const e of chain) {
     const st = aiStatus(e, records, now);
     if (st.cost !== "free") continue;
@@ -63,10 +64,11 @@ export function freeToday(chain: Pick<AiEntry, "provider" | "model">[], records:
     ais++;
     if (st.out) continue;
     if (st.requestsLeft === null && st.tokensLeft === null) unknown++;
+    else counted++;
     requests += st.requestsLeft ?? 0;
     tokens += st.tokensLeft ?? 0;
   }
-  return { ais, requests, tokens, unknown };
+  return { ais, requests, tokens, unknown, counted };
 }
 
 /** A token count in few characters: 950, 12k, 1.2M. */

@@ -11,7 +11,7 @@ use crate::ai::{http_client, store_key, stored_key};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use tauri::{AppHandle, Emitter};
 
 /// The AIs the phone can chat with, and where their OpenAI-compatible API is.
@@ -449,6 +449,7 @@ pub async fn chat_send(
     messages: Vec<ChatMessage>,
     url: Option<String>,
     tools: Option<Value>,
+    think: Option<bool>,
 ) -> Result<ChatDone, String> {
     take_cancel(&id);
     let key = key_for(&provider).await?;
@@ -456,21 +457,45 @@ pub async fn chat_send(
     let on_text = |text: &str| {
         let _ = app.emit("chat-delta", Delta { id: &id, text });
     };
-    send(&base, &key, &model, &messages, tools.as_ref(), &|| take_cancel(&id), &on_text).await
+    let effort = if think == Some(false) { little_thinking(&provider) } else { None };
+    send(&base, &key, &model, &messages, tools.as_ref(), effort, &|| take_cancel(&id), &on_text).await
 }
+
+/// How to ask this provider's models to think little before answering (Settings:
+/// "Let the model think first" off): Gemini, Groq's gpt-oss and OpenAI's reasoning
+/// models think for seconds by default before the first word otherwise. None for
+/// providers that don't take it (local servers, the Lumo API).
+fn little_thinking(provider: &str) -> Option<(&'static str, Value)> {
+    match provider {
+        "gemini" | "groq" | "openai" => Some(("reasoning_effort", json!("low"))),
+        "openrouter" => Some(("reasoning", json!({ "effort": "low" }))),
+        _ => None,
+    }
+}
+
+/// Models that refused the request with `little_thinking` in it (not a thinking
+/// model): asked without it from then on, instead of twice each time.
+static NO_EFFORT: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
 /// Sends the conversation to the chat API at `base` and reads the streamed reply:
 /// text goes to `on_text` piece by piece, tool calls and token counts come back.
+#[allow(clippy::too_many_arguments)]
 async fn send(
     base: &str,
     key: &str,
     model: &str,
     messages: &[ChatMessage],
     tools: Option<&Value>,
+    effort: Option<(&str, Value)>,
     cancelled: &(dyn Fn() -> bool + Sync),
     on_text: &(dyn Fn(&str) + Sync),
 ) -> Result<ChatDone, String> {
     let mut body = request_body(model, messages, tools);
+    let refused_effort = format!("{base}\n{model}");
+    let effort = effort.filter(|_| !NO_EFFORT.lock().unwrap().contains(&refused_effort));
+    if let Some((k, v)) = &effort {
+        body[*k] = v.clone();
+    }
     let with_tools = body.get("tools").is_some();
     let with_images = messages.iter().any(|m| m.images.as_ref().is_some_and(|i| !i.is_empty()));
     let post = |body: &Value| {
@@ -482,21 +507,29 @@ async fn send(
         )
     };
     let mut res = post(&body)?.await.map_err(|e| format!("network: {e}"))?;
-    let mut status = res.status().as_u16();
-    if !(200..300).contains(&status) {
+    // An API may refuse what it doesn't know: the token counts (`stream_options`) or
+    // how much to think (a model that doesn't think). Then again without it.
+    for _ in 0..2 {
+        let status = res.status().as_u16();
+        if (200..300).contains(&status) {
+            break;
+        }
         let text = res.text().await.unwrap_or_default();
-        // The token counts are asked for with `stream_options`; an API that doesn't
-        // know it may refuse the request: then once more without (no counts).
-        if status == 400 && text.contains("stream_options") {
-            body.as_object_mut().map(|o| o.remove("stream_options"));
-            res = post(&body)?.await.map_err(|e| format!("network: {e}"))?;
-            status = res.status().as_u16();
-            if !(200..300).contains(&status) {
-                return Err(refusal(http_error(status, &res.text().await.unwrap_or_default()), with_tools, with_images));
-            }
+        let lower = text.to_lowercase();
+        let o = body.as_object_mut().ok_or("bad request body")?;
+        if status == 400 && text.contains("stream_options") && o.contains_key("stream_options") {
+            o.remove("stream_options");
+        } else if (400..500).contains(&status) && effort.as_ref().is_some_and(|(k, _)| o.contains_key(*k)) && (lower.contains("reasoning") || lower.contains("thinking")) {
+            o.remove(effort.as_ref().unwrap().0);
+            NO_EFFORT.lock().unwrap().insert(refused_effort.clone());
         } else {
             return Err(refusal(http_error(status, &text), with_tools, with_images));
         }
+        res = post(&body)?.await.map_err(|e| format!("network: {e}"))?;
+    }
+    let status = res.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(refusal(http_error(status, &res.text().await.unwrap_or_default()), with_tools, with_images));
     }
     let mut done = ChatDone { model: model.to_string(), ..ChatDone::default() };
     // Bytes, not text: a letter can be split over two pieces.
@@ -759,7 +792,7 @@ mod tests {
         let user: Vec<ChatMessage> = serde_json::from_value(json!([{ "role": "user", "content": "Wat staat in a.txt?" }])).unwrap();
         let text = std::sync::Mutex::new(String::new());
         let on_text = |t: &str| text.lock().unwrap().push_str(t);
-        let done = tauri::async_runtime::block_on(send(&base, "", "m", &user, Some(&tools), &|| false, &on_text)).unwrap();
+        let done = tauri::async_runtime::block_on(send(&base, "", "m", &user, Some(&tools), None, &|| false, &on_text)).unwrap();
         assert_eq!(text.into_inner().unwrap(), "Even kijken ☕ ");
         assert_eq!(plain(&done), vec![call("c9", "read_file", r#"{"path":"a.txt"}"#)]);
         let req = seen.join().unwrap();
@@ -804,10 +837,26 @@ mod tests {
         let (port, seen) = stand_in(vec![(400, "application/json", refused), (200, "text/event-stream", sse)]);
         let base = base_url("magnitude", Some(&format!("http://127.0.0.1:{port}/"))).unwrap();
         let user: Vec<ChatMessage> = serde_json::from_value(json!([{ "role": "user", "content": "Hoi" }])).unwrap();
-        let done = tauri::async_runtime::block_on(send(&base, "k", "lumo-lite", &user, None, &|| false, &|_| {})).unwrap();
+        let done = tauri::async_runtime::block_on(send(&base, "k", "lumo-lite", &user, None, None, &|| false, &|_| {})).unwrap();
         assert_eq!(done.finish, "stop");
         let reqs = seen.join().unwrap();
         assert!(reqs[0].contains("stream_options") && !reqs[1].contains("stream_options"), "{reqs:?}");
+    }
+
+    #[test]
+    fn asks_to_think_little_and_drops_it_for_a_model_that_doesnt_think() {
+        let refused = r#"{"error":{"message":"reasoning_effort is not supported with this model"}}"#.to_string();
+        let sse = || "data: {\"choices\":[{\"delta\":{\"content\":\"Hallo\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string();
+        let (port, seen) = stand_in(vec![(400, "application/json", refused), (200, "text/event-stream", sse()), (200, "text/event-stream", sse())]);
+        let base = base_url("magnitude", Some(&format!("http://127.0.0.1:{port}/"))).unwrap();
+        let user: Vec<ChatMessage> = serde_json::from_value(json!([{ "role": "user", "content": "Hoi" }])).unwrap();
+        let effort = || little_thinking("groq");
+        assert_eq!(tauri::async_runtime::block_on(send(&base, "k", "llama-x", &user, None, effort(), &|| false, &|_| {})).unwrap().finish, "stop");
+        // The next question to that model goes without it at once.
+        assert_eq!(tauri::async_runtime::block_on(send(&base, "k", "llama-x", &user, None, effort(), &|| false, &|_| {})).unwrap().finish, "stop");
+        let reqs = seen.join().unwrap();
+        assert!(reqs[0].contains("\"reasoning_effort\":\"low\"") && !reqs[1].contains("reasoning_effort") && !reqs[2].contains("reasoning_effort"), "{reqs:?}");
+        assert!(little_thinking("magnitude").is_none() && little_thinking("openrouter").unwrap().0 == "reasoning");
     }
 
     #[test]

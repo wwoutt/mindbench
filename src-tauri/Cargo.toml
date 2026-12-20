@@ -53,6 +53,9 @@ ndk-context = "0.1"
 # Desktop only: the phone app (Android) has no system keyring of this kind and no
 # self-update (it is installed as an APK).
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# The small AI on this computer (localai.rs): llama.cpp, MIT; the crate MIT OR Apache-2.0.
+# No OpenMP (ggml's own threads), so the app needs no libgomp.
+llama-cpp-2 = { version = "0.1.161", default-features = false }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }

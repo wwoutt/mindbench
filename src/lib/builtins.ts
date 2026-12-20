@@ -30,10 +30,10 @@ const SKILL_SPEC: ToolSpec = {
   function: {
     name: SKILL_TOOL,
     description:
-      "Load one of the user's skills (listed in the instructions): how to do a kind of task. Call it before doing a task one of them is for, then follow it. With `file`: another file of that skill, by its path in the skill's folder.",
+      "Load one of the user's skills (listed in the instructions) before a task it is for, then follow it. `file`: another file of that skill.",
     parameters: {
       type: "object",
-      properties: { name: { type: "string", description: "The skill's name" }, file: { type: "string", description: "Optional: a file of the skill, e.g. reference/forms.md" } },
+      properties: { name: { type: "string" }, file: { type: "string", description: "E.g. reference/forms.md" } },
       required: ["name"],
     },
   },
@@ -44,7 +44,7 @@ const WEB_SPECS: ToolSpec[] = [
     type: "function",
     function: {
       name: WEB_SEARCH,
-      description: "Search the web. Returns titles, addresses and snippets; read a page with web_fetch for more. Use it for recent events or facts you aren't sure of.",
+      description: "Search the web: titles, addresses, snippets. For recent events or facts you aren't sure of; read a page with web_fetch.",
       parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
     },
   },
@@ -52,8 +52,8 @@ const WEB_SPECS: ToolSpec[] = [
     type: "function",
     function: {
       name: WEB_FETCH,
-      description: "Read a web page (http or https) as text. Long pages come in parts: `start` gives the next part.",
-      parameters: { type: "object", properties: { url: { type: "string" }, start: { type: "integer", description: "Where to go on, from the previous part" } }, required: ["url"] },
+      description: "Read a web page as text. Long pages in parts: `start` gives the next.",
+      parameters: { type: "object", properties: { url: { type: "string" }, start: { type: "integer" } }, required: ["url"] },
     },
   },
 ];
@@ -85,7 +85,11 @@ export function builtinSpecs(skills: SkillInfo[], web: boolean): ToolSpec[] {
 
 /** The list of skills for the instructions (names and what each is for), at most
  *  `maxChars` long: past that only names, and past that only how many more. */
-export function skillsPrompt(skills: SkillInfo[], maxChars = 6_000): string {
+/** A prompt template (`/name` in the menu), not a skill for the AI. */
+export const isPrompt = (s: SkillInfo) => s.scope.startsWith("prompt");
+
+export function skillsPrompt(all: SkillInfo[], maxChars = 6_000): string {
+  const skills = all.filter((s) => !isPrompt(s));
   if (!skills.length) return "";
   let out = `The user's skills. When a task fits one, load it with the ${SKILL_TOOL} tool first and follow it:`;
   let i = 0;
@@ -109,7 +113,14 @@ export function skillsPrompt(skills: SkillInfo[], maxChars = 6_000): string {
  *  with it, so it works with AIs without tools too. Else "". */
 export async function withSkill(cwd: string, text: string, skills: SkillInfo[]): Promise<string> {
   const m = /^\/([\w.:-]+)(?:\s|$)/.exec(text.trim());
-  const skill = m && skills.find((s) => s.name === m[1]);
+  // A prompt template first, as in Lumo Code; its $ARGUMENTS is the rest of the line.
+  const template = m && skills.find((s) => s.name === m[1] && isPrompt(s));
+  if (template) {
+    const body = await call<string>("skill_read", { cwd: cwd || null, name: template.name, file: null, prompt: true }).catch(() => null);
+    const args = text.trim().slice(m[0].length).trim();
+    return body === null ? "" : `--- The user's prompt template "/${template.name}" (do what it asks)\n${body.replaceAll("$ARGUMENTS", args)}`;
+  }
+  const skill = m && skills.find((s) => s.name === m[1] && !isPrompt(s));
   if (!skill) return "";
   const body = await call<string>("skill_read", { cwd: cwd || null, name: skill.name, file: null }).catch(() => null);
   return body === null ? "" : `--- The skill "${skill.name}" (follow it for this question)\n${body}`;

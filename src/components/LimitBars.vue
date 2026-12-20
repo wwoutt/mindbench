@@ -10,7 +10,7 @@ defineProps<{ rows: LimitRow[]; compact?: boolean }>();
   <div class="limits" :class="{ compact }">
     <div v-for="r in rows" :key="r.id" class="limit" :title="r.detail">
       <div class="limit-line">
-        <span class="limit-label">{{ r.label }}</span>
+        <span class="limit-label">{{ compact ? (r.short ?? r.label) : r.label }}</span>
         <span class="limit-meta">
           <template v-if="r.reset && !compact">{{ r.reset }}</template>
           <strong v-if="r.pct !== null">{{ Math.round(r.pct) }}%</strong>

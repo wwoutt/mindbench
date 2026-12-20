@@ -8,6 +8,8 @@ import { t } from "../lib/i18n";
 import { freeModelsOf } from "../lib/freeAis";
 import { PROVIDERS, aiChain, settings } from "../lib/settings";
 import { sizeOf, type TaskUse } from "../lib/tasks";
+import { cancelLocalAi, downloadLocalAi, localAi, measureLocalAi, refreshLocalAi, removeLocalAi } from "../lib/localAi";
+import { formatBytes } from "../lib/attachments";
 import AddAiDialog from "./AddAiDialog.vue";
 import AiCost from "./AiCost.vue";
 import ModelFate from "./ModelFate.vue";
@@ -19,6 +21,7 @@ const lumoProvider = ref("");
 const dialog = ref<{ provider?: string; target: "main" | "backup" | number } | null>(null);
 
 onMounted(async () => {
+  void refreshLocalAi();
   lumoProvider.value = (await call<{ provider: string | null }>("lumo_config").catch(() => ({ provider: null }))).provider ?? "";
   // The model lists of every AI in the chain, for the model fields.
   for (const p of new Set([settings.provider, ...settings.backups.map((b) => b.provider)])) void loadModels(p);
@@ -156,6 +159,27 @@ function move(i: number, by: number) {
     <label class="check"><input v-model="settings.autoSwitch" type="checkbox" /> {{ t("aiAutoSwitch") }}</label>
     <label class="check"><input v-model="settings.freeFirst" type="checkbox" /> {{ t("freeFirst") }}</label>
     <label class="check"><input v-model="settings.bySize" type="checkbox" /> {{ t("bySize") }}</label>
+    <template v-if="localAi.available">
+      <label class="check" :title="t('localAiWhy', { size: formatBytes(localAi.bytes) })">
+        <input v-model="settings.localAi" type="checkbox" :disabled="!localAi.ready" /> {{ t("localAi") }}
+      </label>
+      <div class="row small">
+        <template v-if="localAi.downloading">
+          <span>{{ t("localAiGetting", { done: formatBytes(localAi.done), size: formatBytes(localAi.bytes) }) }}</span>
+          <button class="btn" @click="cancelLocalAi">{{ t("localAiCancel") }}</button>
+        </template>
+        <button v-else-if="!localAi.ready" class="btn" @click="downloadLocalAi">{{ t("localAiGet", { size: formatBytes(localAi.bytes) }) }}</button>
+        <template v-else>
+          <button class="btn" @click="measureLocalAi">{{ t("localAiTest") }}</button>
+          <button class="btn" @click="removeLocalAi">{{ t("localAiRemove") }}</button>
+        </template>
+      </div>
+      <p v-if="localAi.speed" class="hint" :class="{ bad: localAi.speed.sort_ms > 500 }">
+        {{ t(localAi.speed.sort_ms > 500 ? "localAiSlow" : "localAiSpeed", { ms: localAi.speed.sort_ms, load: localAi.speed.load_ms + localAi.speed.start_ms }) }}
+      </p>
+      <p v-if="localAi.error" class="hint bad">{{ localAi.error === "local-ai-bad-download" ? t("localAiBadDownload") : localAi.error }}</p>
+      <p v-if="!localAi.ready && !localAi.downloading" class="hint">{{ t("localAiWhy", { size: formatBytes(localAi.bytes) }) }}</p>
+    </template>
     <label class="row small">
       {{ t("paidUse") }}
       <select v-model="settings.paidUse">

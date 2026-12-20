@@ -38,6 +38,40 @@ async function lumo(args: string[], show = true): Promise<CliOutput> {
   }
 }
 
+/** What the own engine uses of each plugin and extension (plugins.rs). */
+interface PluginInfo {
+  name: string;
+  extension: boolean;
+  description: string;
+  problem: string | null;
+  skills: number;
+  prompts: number;
+  servers: string[];
+  tools: string[];
+  hooks: string[];
+}
+const own = ref<PluginInfo[]>([]);
+async function loadOwn() {
+  own.value = await call<PluginInfo[]>("plugins_overview").catch(() => []);
+}
+
+function problemText(p: string): string {
+  const [code, rest] = [p.split(":")[0], p.slice(p.indexOf(":") + 1).trim()];
+  if (code === "plugin-not-installed") return t("pluginNotInstalled");
+  if (code === "plugin-needs-option") return t("pluginNeedsOption", { name: rest });
+  return t("pluginBroken", { error: rest });
+}
+
+function uses(p: PluginInfo): string {
+  const parts: string[] = [];
+  if (p.skills) parts.push(`${p.skills} skills`);
+  if (p.prompts) parts.push(`${p.prompts} ${t("prompts").toLowerCase()}`);
+  if (p.servers.length) parts.push(`MCP: ${p.servers.join(", ")}`);
+  if (p.tools.length) parts.push(`tools: ${p.tools.join(", ")}`);
+  if (p.hooks.length) parts.push(`hooks: ${p.hooks.join(", ")}`);
+  return parts.join(" · ") || t("pluginNothing");
+}
+
 const pluginSource = ref("");
 const pluginName = ref("");
 const mcpName = ref("");
@@ -50,7 +84,7 @@ const skillError = ref("");
 
 async function refresh() {
   output.value = "";
-  if (tab.value === "plugins") await lumo(["plugin", "list"]);
+  if (tab.value === "plugins") await Promise.all([lumo(["plugin", "list"]), loadOwn()]);
   else if (tab.value === "mcp") await lumo(["mcp", "list"]);
   else if (tab.value === "account") await lumo(["whoami"]);
   else emit("skillsChanged");
@@ -63,12 +97,16 @@ async function addPlugin() {
   if (!pluginSource.value.trim()) return;
   await lumo(["plugin", "add", pluginSource.value.trim()]);
   pluginSource.value = "";
+  await loadOwn();
+  emit("skillsChanged");
 }
 
 async function removePlugin() {
   if (!pluginName.value.trim()) return;
   await lumo(["plugin", "remove", pluginName.value.trim()]);
   pluginName.value = "";
+  await loadOwn();
+  emit("skillsChanged");
 }
 
 async function addMcp() {
@@ -118,7 +156,11 @@ async function createSkill() {
       <div v-else class="list">
         <div v-for="s in skills" :key="s.path" class="list-item">
           <div>
-            <div class="li-title">{{ s.name }} <span class="tag">{{ s.scope === "project" ? t("scopeProject") : "~/.lumo" }}</span></div>
+            <div class="li-title">
+              {{ s.scope.startsWith("prompt") ? "/" + s.name : s.name }}
+              <span class="tag">{{ s.scope === "project" ? t("scopeProject") : s.scope.includes(":") ? "plugin " + s.scope.split(":")[1] : "~/.lumo" }}</span>
+              <span v-if="s.scope.startsWith('prompt')" class="tag">{{ t("prompts").toLowerCase() }}</span>
+            </div>
             <div class="li-desc">{{ s.description }}</div>
           </div>
           <button class="btn" @click="openPath(s.path)">{{ t("open") }}</button>
@@ -152,7 +194,20 @@ async function createSkill() {
         <div class="row">
           <input v-model="pluginName" class="grow" placeholder="plugin" />
           <button class="btn danger" :disabled="running" @click="removePlugin">{{ t("remove") }}</button>
-          <button class="btn" :disabled="running" @click="lumo(['plugin', 'update'])">{{ t("update") }}</button>
+          <button class="btn" :disabled="running" @click="lumo(['plugin', 'update']).then(loadOwn)">{{ t("update") }}</button>
+        </div>
+      </div>
+      <h3>{{ t("pluginsOwnTitle") }}</h3>
+      <p class="hint">{{ t("pluginsOwnHint") }}</p>
+      <div v-if="!own.length" class="card muted">{{ t("pluginsNone") }}</div>
+      <div v-else class="list">
+        <div v-for="p in own" :key="(p.extension ? 'e:' : 'p:') + p.name" class="list-item">
+          <div>
+            <div class="li-title">{{ p.name }} <span class="tag">{{ p.extension ? t("pluginExtension") : "plugin" }}</span></div>
+            <div v-if="p.description" class="li-desc">{{ p.description }}</div>
+            <div v-if="p.problem" class="bad small">{{ problemText(p.problem) }}</div>
+            <div v-else class="li-desc">{{ uses(p) }}</div>
+          </div>
         </div>
       </div>
     </template>

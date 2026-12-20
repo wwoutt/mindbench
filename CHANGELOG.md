@@ -3,6 +3,63 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
+## Unreleased
+
+- **A small AI on this computer helps route questions** (desktop, off by default):
+  Settings → Small AI on this computer helps split light and heavy work downloads
+  Qwen3.5-0.8B (about 510 MB, checked against its SHA-256) and runs it offline with
+  llama.cpp. It sorts a question as light or heavy work in 60 to 120 ms on the
+  processor; when it's unsure, or slower than 0.8 s, the word rules decide as before.
+  On 100 test questions 83 are routed right instead of 56, and no heavy work goes to a
+  small AI. A speed test shows how quick it is on your computer; the model leaves
+  memory after five minutes without questions.
+- **Faster answers in the own engine**:
+  - With **Settings → Let the model think first** off (the default), thinking models
+    (Gemini, Groq's gpt-oss, OpenAI's) are asked to think little, so the answer
+    starts sooner; a model that doesn't take that is asked without it.
+  - Large MCP servers (Home Assistant: about 85 tools) no longer go with every
+    request: the AI gets the tool names and loads the ones it needs. A step carries
+    a few hundred tokens for them instead of thousands.
+  - Tool calls that only read (files, searches, skills, read-only MCP tools) and that
+    the AI asks for together run at the same time, and the AI is told to ask for
+    them together.
+  - A question no longer waits for the server part of a sync round (WebDAV), only
+    for its local step, as long as the last round is less than 10 seconds old.
+  - Long answers stream in smoothly: the text is laid out at most every 80 ms and
+    code blocks are coloured once (a long answer with code took about 3.7 s of work
+    while streaming in, now about 0.16 s).
+  - The connection to an AI (and to a WebDAV server) stays open between requests,
+    API keys are read from the keyring once, the conversation's file isn't read
+    whole before each question or for each step, what a turn needs (project, MCP
+    tools, skills, plugins) is read at the same time, and MCP servers start when a
+    conversation opens, their tool list refreshed in the background.
+- **The usage card in the sidebar shows all your AIs**: today's tokens of all AIs
+  together (and this week's), then per AI ("Gemini 21k · Groq 1.5k"; hover for the
+  requests), and a free AI's limit only once it is half used. It took four to fourteen
+  lines for the limits of each free AI, also unused ones without a known limit. The
+  usage screen folds those unused AIs into one line, and "free left today" now says
+  how many AIs that amount is of (it counted the ones without a known limit too).
+- **Fewer tokens in the own engine**: each request leaves out what the AI no longer
+  needs, also on AIs with a large window (Gemini): a file read twice goes once, tool
+  output of questions before the last one is shortened, and a long conversation's
+  older tool output too. The instructions and tool descriptions are shorter, `read_file`
+  numbers lines without padding, tool output and web page parts are cut at 20,000
+  characters (was 30,000),
+  and the AI is asked for short answers without preamble or closing summary (also in
+  chats). A coding conversation of three questions now takes about 30% fewer tokens,
+  one of six questions about 55% (measured in `tokens.test.ts`).
+- **Plugins in the own engine**: your Lumo Code plugins and extensions now work
+  without Lumo Code too. Their skills, prompt templates (`/name` in the `/` menu), MCP
+  servers, tools and hooks (`session_start`, `user_prompt`, `pre_tool`, `post_tool`,
+  `pre_compact`, `session_end`) are used; **Skills & plugins → Plugins** shows what
+  each one gives and what's wrong. Prompt templates in `~/.lumo/prompts` and a
+  project's `.lumo/prompts` work too.
+- MCP servers: a token pasted on its own line under Headers becomes
+  `Authorization: Bearer <token>`; before, it became a header's name, stored in the
+  open and refused by the server. Such header names are now refused.
+- The MCP server list shows only the start of an address (`…/api/webhook/…`), so a
+  webhook's secret id isn't on screen.
+
 ## 0.9.2
 
 - **Sign in with GitHub** (Skills & plugins → MCP servers): a short code to type in on

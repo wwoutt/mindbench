@@ -40,7 +40,8 @@ import { daysLeft, isGone, noteGone } from "./modelWatch";
 import { notePlanError, refreshUsageSoon, usage } from "./usage";
 import { firstWithRoom, nextAi, noteLimitError } from "./limits";
 import { costOf } from "./freeAis";
-import { classifyTask, fits, routing, taskKinds, type TaskKind } from "./tasks";
+import { fits, routing, taskKinds, type TaskKind } from "./tasks";
+import { guessTask } from "./localAi";
 import { LONG_TASK_MS, notify } from "./notify";
 import { t } from "./i18n";
 
@@ -648,7 +649,7 @@ export class AgentConnection {
     // conversation, else guessed; "carry on" after a switch keeps the kind of the
     // turn it carries on.
     const kind =
-      opts.kind ?? taskKinds[s.id] ?? (text === t("aiContinue") ? (s.taskKind ?? null) : classifyTask(text, extra.length));
+      opts.kind ?? taskKinds[s.id] ?? (text === t("aiContinue") ? (s.taskKind ?? null) : await guessTask(text, extra.length));
     s.taskKind = kind;
     // A plan turn runs in plan mode; the first turn after a plan goes back to the
     // mode from before it.

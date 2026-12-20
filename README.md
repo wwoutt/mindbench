@@ -24,11 +24,11 @@ Code when it's found), always Lumo Code, or always Mindbench's own engine.
 Code without Lumo Code uses Mindbench's own engine (see
 [docs/own-engine.md](docs/own-engine.md)): the AI gets tools that Mindbench runs itself.
 It uses MCP servers of its own (see [MCP servers in the own engine](#mcp-servers-in-the-own-engine)),
-and reads web pages, uses skills, remembers facts about you and takes photos (see
-[Web, skills, memory and photos](#web-skills-memory-and-photos-in-the-own-engine)).
-Not in it yet: plugins and skills, web pages, images and sub-agents (those stay with
-Lumo Code), and it hasn't been tried much with real AIs or on Windows yet, so report
-what goes wrong.
+reads web pages, uses skills, remembers facts about you and takes photos (see
+[Web, skills, memory and photos](#web-skills-memory-and-photos-in-the-own-engine)),
+and uses your Lumo Code plugins (see [Plugins in the own engine](#plugins-in-the-own-engine)).
+Not in it yet: sub-agents (those stay with Lumo Code), and it hasn't been tried much
+with real AIs or on Windows yet, so report what goes wrong.
 It can list a folder, find files, search text, read a file, change files
 (`edit_file` replaces one exact piece, `write_file` writes a whole file) and run
 commands in the project folder (`sh`, or `cmd` on Windows; nothing can be typed into
@@ -40,9 +40,12 @@ without asking but asks for commands, **Plan** only reads, **Everything on its o
 asks nothing. Risky commands (see "Asking before risky actions") always wait for your
 OK, in every mode, and the engine itself refuses them without that OK. Each request is
 kept within what the AI takes in one go: its context window and, on a free plan, its
-tokens per minute (8,000 on Groq). Old tool output is shortened first; when that isn't
-enough, an AI for light work sums up the earlier turns, and the AI gets that summary
-from then on (the chat still shows everything). A turn with three or more requests
+tokens per minute (8,000 on Groq). With every AI, what the AI no longer needs is left
+out of each request: a file read again goes once (the newest copy), tool output of
+questions before the last one is shortened, and once a conversation gets long the
+older tool output of the current one too. When the AI's room is still too small, an
+AI for light work sums up the earlier turns, and the AI gets that summary from then on
+(the chat still shows everything). A turn with three or more requests
 says so, as free limits count each one. The AI follows the project's own instructions
 for AI agents: `AGENTS.md`, `LUMO.md` and `CLAUDE.md` in the project folder and, in a
 subfolder of a git repository, those of the folders above it up to the repository
@@ -170,7 +173,9 @@ Code, without Lumo Code.
 
 - **Adding one**: a name, and a URL (a server on the network) or the command that
   starts it on this computer (e.g. `npx -y @modelcontextprotocol/server-memory`), with
-  headers (`Authorization: Bearer …`) or environment variables (`API_TOKEN=…`). Values
+  headers (`Authorization: Bearer …`; a token on a line of its own counts as that) or
+  environment variables (`API_TOKEN=…`). The list shows only the start of an address,
+  so a webhook's secret id isn't on screen. Values
   of Authorization, cookies and names with TOKEN, KEY, SECRET or PASSWORD go to your
   keyring; the list itself (`mcp.json` in Mindbench's data folder, the `mcpServers`
   form Lumo Code and other apps use) only gets `${secret:…}`. **Test** shows the tools
@@ -202,11 +207,13 @@ Code, without Lumo Code.
   under its card. It runs in a closed-off frame: its own origin, no access to
   Mindbench or your files, and only the network addresses the server names. It can
   call the server's tools for it, after you allow it.
-- **Small AIs**: tool descriptions go with every request. When all MCP tools together
-  take more than half of what an AI takes per request (a Home Assistant server has
-  dozens of tools; Groq's free models take about 8,000 tokens a minute), that AI gets
-  no MCP tools and the conversation says so once. Use an AI with more room for them
-  (Gemini, OpenRouter) or switch off the servers you don't need.
+- **Many tools**: when the MCP tools together are large (over about 3,000 tokens, as a
+  Home Assistant server with dozens of tools is), a request doesn't carry them all:
+  the AI gets their names and loads the ones it needs with `load_tools` (a step in
+  the conversation); tools it loaded or used stay loaded in that conversation. That
+  keeps each step small and quick, also on AIs with little room per request. Should
+  the loaded ones still take more than half of what an AI takes, that AI gets no MCP
+  tools and the conversation says so once.
 - **Not yet**: servers that sign in through the browser (OAuth; use a token in a header
   instead), a server asking you something during a call, images from a tool for the AI,
   and the phone app.
@@ -256,6 +263,38 @@ any AI that can use tools (in Chat and in Code):
 
 The phone gets the memory (read only) and photos and speaking; web and skills need
 tools, which the phone's chats don't use.
+
+## Plugins in the own engine
+
+Lumo Code's plugins (a folder with a `plugin.json`, added with **Skills & plugins →
+Plugins** or `lumo plugin add`) and extensions (`~/.lumo/extensions/<name>/extension.json`)
+work in the own engine too, in Chat and in Code. **Skills & plugins → Plugins → In the
+own engine** shows what it uses of each one, and what's wrong (not installed, an option
+missing). What it uses:
+
+- **Skills and prompt templates**: a plugin's `skills/` go with your other skills.
+  Prompt templates (`prompts/<name>.md` of a plugin, `~/.lumo/prompts` and a project's
+  `.lumo/prompts`) are in the `/` menu: `/name text` sends the template, with
+  `$ARGUMENTS` replaced by the text.
+- **MCP servers**: a plugin's `mcpServers` are used like your own MCP servers, named
+  after the plugin (`<plugin>` or `<plugin>-<server>`). `${PLUGIN_DIR}`, `${options.NAME}`
+  and `${NAME}` (from the environment) are filled in.
+- **Tools**: a plugin's or extension's `tools` run their command in the project folder,
+  with the arguments as JSON on its input; what it prints goes to the AI. Tools with
+  `"effect": "read"` run without asking; others ask, like MCP tools. At most 2 minutes
+  (or the tool's `timeout_ms`).
+- **Hooks**: `session_start` and `user_prompt` (their output goes to the AI as context;
+  exit code 2 or `{"decision": "block"}` stops a question), `pre_tool` (can stop a tool
+  call; `match` takes the own engine's names, like `run_command`, and Lumo Code's, like
+  `bash__run`), `post_tool` (exit code 2 sends its output to the AI), `pre_compact` and
+  `session_end` (when you close Mindbench, up to 30 seconds). Not `turn_end`.
+
+Commands of plugins get `LUMO_PLUGIN`, `LUMO_PLUGIN_DIR` and `LUMO_PLUGIN_OPTIONS`
+(options, secrets included) in their environment, as with Lumo Code. Only your own
+plugins count (`~/.lumo/config.json`); plugins turned on in a project's
+`.lumo/config.json` need `lumo trust`, which Mindbench can't check, so they stay with
+Lumo Code, as does a plugin's `ui`. Something of your own with the same name (an MCP
+server, a skill, a prompt) wins over a plugin's. The phone has no plugins.
 
 ## Claude skills
 
@@ -365,6 +404,16 @@ questions and words like "explain", "rename" or "typo" are light; anything else
 stays on the AI in use. When an AI takes over after a limit, its "carry on" keeps the
 kind of the turn it carries on. In the chat header you can set a conversation to light
 or heavy work by hand. With no AI set to light or heavy, nothing changes.
+
+On the desktop, **Settings → Small AI on this computer helps split light and heavy
+work** adds a small local model (Qwen3.5-0.8B, about 510 MB, downloaded when you ask
+for it and checked against a fixed SHA-256). It runs offline on the processor and
+decides when it is sure; what the word rules call heavy stays heavy, and when it is
+unsure the word rules decide. On 100 test questions: 83 right, 2 wrong (light work
+sent to a bigger AI) and 15 left to the rules, against 56 right, 2 wrong (heavy work
+sent to a small AI) and 42 undecided with the rules alone. A question costs 60 to 120
+ms (two processor cores), and never waits longer than 0.8 s for it. Details in
+[docs/local-ai.md](docs/local-ai.md).
 
 ### Plan first, carry out after
 
@@ -917,7 +966,11 @@ conversations stay in the sync folder and keys come back from the shared setting
 
 Needs Node.js 20+ and Rust. On Linux also the WebKitGTK 4.1 development files
 (`libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`,
-`libxdo-dev`, `libssl-dev`, `build-essential` on Debian/Ubuntu).
+`libxdo-dev`, `libssl-dev`, `build-essential` on Debian/Ubuntu). For the small local AI
+(llama.cpp) also CMake and libclang (`cmake`, `libclang-dev`); without a system libclang,
+point `LIBCLANG_PATH` at one, such as the Android NDK's
+(`$NDK/toolchains/llvm/prebuilt/linux-x86_64/lib`, with
+`BINDGEN_EXTRA_CLANG_ARGS=-I$NDK/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/<version>/include`).
 
 ```bash
 npm install                # also switches on the secret check

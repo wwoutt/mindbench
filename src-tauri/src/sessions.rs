@@ -107,7 +107,16 @@ pub struct Read {
 }
 
 pub fn read(sessions: &Path, cwd: &str, id: &str) -> Result<Read, String> {
+    read_as(sessions, cwd, id, false)
+}
+
+/// `read`, or with `size_only` only the file's size (no lines): before each turn the
+/// app only wants to know whether another device added to it.
+pub fn read_as(sessions: &Path, cwd: &str, id: &str, size_only: bool) -> Result<Read, String> {
     let file = find(&folder(sessions, cwd), id).ok_or("session-not-found")?;
+    if size_only {
+        return Ok(Read { lines: Vec::new(), size: std::fs::metadata(&file).map_err(|e| e.to_string())?.len() });
+    }
     let data = std::fs::read(&file).map_err(|e| e.to_string())?;
     let lines = data.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice::<Value>(l).ok()).collect();
     Ok(Read { lines, size: data.len() as u64 })
@@ -122,8 +131,15 @@ pub fn append(sessions: &Path, cwd: &str, id: &str, lines: &[Value]) -> Result<u
     let dir = folder(sessions, cwd);
     let (file, mut seq) = match find(&dir, id) {
         Some(f) => {
-            let n = BufReader::new(std::fs::File::open(&f).map_err(|e| e.to_string())?).lines().count();
-            (f, n as u64)
+            // The lines counted at the last append, while the file is still that size
+            // (else counted again): a long conversation isn't read for each step.
+            let size = std::fs::metadata(&f).map_err(|e| e.to_string())?.len();
+            let known = COUNTED.lock().unwrap().get(&f).filter(|(s, _)| *s == size).map(|(_, n)| *n);
+            let n = match known {
+                Some(n) => n,
+                None => BufReader::new(std::fs::File::open(&f).map_err(|e| e.to_string())?).lines().count() as u64,
+            };
+            (f, n)
         }
         None => {
             if lines.first().and_then(|l| l.get("kind")?.as_str()) != Some("session") {
@@ -147,8 +163,13 @@ pub fn append(sessions: &Path, cwd: &str, id: &str, lines: &[Value]) -> Result<u
     let mut f = std::fs::OpenOptions::new().append(true).create(true).open(&file).map_err(|e| e.to_string())?;
     f.write_all(&out).map_err(|e| e.to_string())?;
     f.flush().map_err(|e| e.to_string())?;
-    Ok(std::fs::metadata(&file).map_err(|e| e.to_string())?.len())
+    let size = std::fs::metadata(&file).map_err(|e| e.to_string())?.len();
+    COUNTED.lock().unwrap().insert(file, (size, seq));
+    Ok(size)
 }
+
+/// Per conversation file: its size and number of lines after our last append.
+static COUNTED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, (u64, u64)>>> = std::sync::LazyLock::new(Default::default);
 
 /// Removes a conversation's file from this device (the vault takes it out of the
 /// sync folder, see `Vault::delete`). A file that is already gone is fine.
@@ -173,8 +194,8 @@ pub fn engine_sessions(cwd: String) -> Result<Vec<Listed>, String> {
 }
 
 #[tauri::command]
-pub fn engine_session_read(cwd: String, id: String) -> Result<Read, String> {
-    read(&sessions_dir()?, &cwd, &id)
+pub fn engine_session_read(cwd: String, id: String, size_only: Option<bool>) -> Result<Read, String> {
+    read_as(&sessions_dir()?, &cwd, &id, size_only.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -236,6 +257,16 @@ mod tests {
         assert_eq!(list(&s, cwd)[0].title.as_deref(), Some("Login"));
         append(&s, cwd, "ab12", &[json!({"kind":"name","body":{"name":""}})]).unwrap();
         assert_eq!(list(&s, cwd)[0].title.as_deref(), Some("Fix the tests"));
+        // Lines another program added (the vault, from another device) are counted.
+        let file = files[0].path();
+        let mut f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+        writeln!(f, "{}", json!({"kind":"user","seq":7,"body":{"text":"from the phone"}})).unwrap();
+        drop(f);
+        append(&s, cwd, "ab12", &[json!({"kind":"name","body":{"name":"x"}})]).unwrap();
+        let r = read(&s, cwd, "ab12").unwrap();
+        assert_eq!(r.lines.last().unwrap()["seq"], 8);
+        let quick = read_as(&s, cwd, "ab12", true).unwrap();
+        assert_eq!((quick.size, quick.lines.len()), (std::fs::metadata(&file).unwrap().len(), 0));
         // Deleting takes the file away; again is fine.
         delete(&s, cwd, "ab12").unwrap();
         assert!(list(&s, cwd).is_empty());

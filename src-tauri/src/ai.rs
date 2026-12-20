@@ -234,8 +234,13 @@ fn tls() {
 /// An https client. On the computer it trusts the system's certificates; on the
 /// phone (Android) it uses Mozilla's list built into the app, since reaching the
 /// system's there needs Android's own Java side.
+///
+/// One client for the whole app: it keeps connections open, so the next request to
+/// the same AI (each tool step of a turn) skips the TCP and TLS handshakes, and the
+/// certificates are read once instead of per request.
 pub(crate) fn http_client() -> Result<reqwest::Client, String> {
-    http_builder().build().map_err(|e| e.to_string())
+    static CLIENT: std::sync::LazyLock<Result<reqwest::Client, String>> = std::sync::LazyLock::new(|| http_builder().build().map_err(|e| e.to_string()));
+    CLIENT.clone()
 }
 
 /// The same, to set up further first (web.rs).

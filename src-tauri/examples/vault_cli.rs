@@ -26,6 +26,16 @@ fn mcp_cmd(cmd: &str, req: &Value) -> Result<Value, String> {
         v.and_then(|x| serde_json::to_value(x).map_err(|e| e.to_string()))
     }
     match cmd {
+        // The small local AI (localai.rs), with the model at $MINDBENCH_MODEL.
+        "local_ai_status" | "local_ai_sort" | "local_ai_measure" => {
+            use mindbench_lib::localai;
+            let path = PathBuf::from(std::env::var("MINDBENCH_MODEL").unwrap_or_default());
+            match cmd {
+                "local_ai_status" => Ok(json!({ "available": true, "ready": localai::on_disk(&path), "bytes": localai::MODEL_BYTES, "downloading": false })),
+                "local_ai_sort" => to(localai::sort_at(path, s("question"))),
+                _ => to(localai::measure_at(&path)),
+            }
+        }
         "mcp_list" => to(mcp::list()),
         "mcp_add" => to(mcp::add(&s("name"), &s("url"), &s("command"), &pairs("headers"), &pairs("env"))),
         "mcp_remove" => to(mcp::remove(&s("name"))),
@@ -34,12 +44,16 @@ fn mcp_cmd(cmd: &str, req: &Value) -> Result<Value, String> {
         "mcp_import_lumo" => to(mcp::import_lumo()),
         "github_save" => to(mindbench_lib::github::save(&s("token"))),
         "mcp_tools" => to(block_on(mcp::tools())),
-        "mcp_call" => to(block_on(mcp::call(&s("name"), req["args"].clone()))),
+        "mcp_call" => to(block_on(mcp::call(&s("name"), req["args"].clone(), req["cwd"].as_str()))),
         "mcp_app_call" => to(block_on(mcp::app_call(&s("server"), &s("name"), req["args"].clone()))),
         "mcp_read" => to(block_on(mcp::read(&s("server"), &s("uri")))),
-        "skill_read" => to(mindbench_lib::skill_text(req["cwd"].as_str().map(String::from), s("name"), req["file"].as_str().map(String::from))),
+        "skill_read" => to(mindbench_lib::skill_text(req["cwd"].as_str().map(String::from), s("name"), req["file"].as_str().map(String::from), req["prompt"].as_bool())),
         "web_fetch" => to(block_on(mindbench_lib::web::web_fetch(s("url"), req["start"].as_u64().map(|n| n as usize)))),
         "web_search" => to(block_on(mindbench_lib::web::search_with(&s("query"), None))),
+        // Your Lumo Code plugins (plugins.rs), from $LUMO_HOME.
+        "list_skills" => Ok(mindbench_lib::skills_json(req["cwd"].as_str().map(String::from))),
+        "plugins_overview" => to(Ok(mindbench_lib::plugins::plugins_overview())),
+        "plugin_hooks" => to(block_on(mindbench_lib::plugins::plugin_hooks(s("event"), req["cwd"].as_str().map(String::from), req["input"].clone()))),
         "mcp_page" => Ok(mcp::page(&s("id")).map(|(html, csp)| json!({ "html": html, "csp": csp })).unwrap_or(Value::Null)),
         _ => Err(format!("unknown {cmd}")),
     }
@@ -61,7 +75,7 @@ fn run(req: &Value) -> Result<Value, String> {
             let (cwd, id) = (s("cwd"), s("id"));
             return match req["cmd"].as_str().unwrap_or("") {
                 "engine_sessions" => Ok(json!(sessions::list(&dir, &cwd))),
-                "engine_session_read" => sessions::read(&dir, &cwd, &id).map(|r| json!(r)),
+                "engine_session_read" => sessions::read_as(&dir, &cwd, &id, req["sizeOnly"].as_bool().unwrap_or(false)).map(|r| json!(r)),
                 "engine_session_delete" => sessions::delete(&dir, &cwd, &id).map(|_| Value::Null),
                 _ => sessions::append(&dir, &cwd, &id, req["lines"].as_array().map(Vec::as_slice).unwrap_or(&[])).map(|n| json!(n)),
             };
@@ -77,7 +91,7 @@ fn run(req: &Value) -> Result<Value, String> {
         "engine_context" => return Ok(json!(engine::context(std::path::Path::new(&s("cwd"))))),
         // MCP servers of the own engine (mcp.rs): the list in $LUMO_HOME/mindbench-mcp,
         // secrets in a file there instead of the keyring.
-        c if c.starts_with("mcp_") || matches!(c, "skill_read" | "web_fetch" | "web_search" | "github_save") => return mcp_cmd(c, req),
+        c if c.starts_with("mcp_") || c.starts_with("local_ai_") || matches!(c, "skill_read" | "web_fetch" | "web_search" | "github_save" | "list_skills" | "plugin_hooks" | "plugins_overview") => return mcp_cmd(c, req),
         "guard_install" => return guard::guard_install(req["on"].as_bool().unwrap_or(false)).map(|_| Value::Null),
         // Several people in one sync folder (people.rs), as share_passphrase_set and sync_people do.
         "choose" => {

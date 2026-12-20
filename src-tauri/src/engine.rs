@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Characters of tool output the AI gets at most; the rest is cut with a note.
-const MAX_OUT: usize = 30_000;
+const MAX_OUT: usize = 20_000;
 /// Lines `read_file` gives when no limit is asked.
 const READ_LINES: usize = 2_000;
 /// Files bigger than this aren't read or searched.
@@ -309,11 +309,11 @@ fn cut_middle(out: &str) -> String {
     if out.len() <= MAX_OUT {
         return out.to_string();
     }
-    let mut head = 8_000;
+    let mut head = 6_000;
     while !out.is_char_boundary(head) {
         head -= 1;
     }
-    let mut tail = out.len() - (MAX_OUT - 8_000);
+    let mut tail = out.len() - (MAX_OUT - 6_000);
     while !out.is_char_boundary(tail) {
         tail += 1;
     }
@@ -533,7 +533,8 @@ fn read_file(root: &Path, args: &Value) -> Result<String, String> {
     let end = (from - 1 + count).min(lines.len());
     let mut out = String::new();
     for (i, line) in lines[from - 1..end].iter().enumerate() {
-        out.push_str(&format!("{:>6}\t{line}\n", from + i));
+        // No padding before the number: it was a token a line.
+        out.push_str(&format!("{}\t{line}\n", from + i));
     }
     if end < lines.len() {
         out.push_str(&format!("[… {} more lines; read on with offset={}]", lines.len() - end, end + 1));
@@ -776,9 +777,9 @@ mod tests {
     fn reads_files_with_line_numbers() {
         let root = project();
         let out = txt(&root, "read_file", &json!({ "path": "src/main.rs" })).unwrap();
-        assert_eq!(out, "     1\tfn main() {\n     2\t    println!(\"hallo\");\n     3\t}\n");
+        assert_eq!(out, "1\tfn main() {\n2\t    println!(\"hallo\");\n3\t}\n");
         let part = txt(&root, "read_file", &json!({ "path": "src/main.rs", "offset": "2", "limit": 1 })).unwrap();
-        assert_eq!(part, "     2\t    println!(\"hallo\");\n[… 1 more lines; read on with offset=3]");
+        assert_eq!(part, "2\t    println!(\"hallo\");\n[… 1 more lines; read on with offset=3]");
         assert!(txt(&root, "read_file", &json!({ "path": "logo.png" })).unwrap_err().contains("not a text file"));
         assert!(txt(&root, "read_file", &json!({ "path": "src" })).unwrap_err().contains("folder"));
         fs::remove_dir_all(root).ok();

@@ -22,6 +22,7 @@ pub mod guard;
 pub mod mcp;
 pub mod web;
 pub mod github;
+pub mod plugins;
 pub mod memory;
 pub mod engine;
 pub mod sessions;
@@ -32,6 +33,11 @@ pub mod remote;
 mod claude;
 mod files;
 mod local;
+#[cfg(desktop)]
+pub mod localai;
+#[cfg(mobile)]
+#[path = "localai_mobile.rs"]
+pub mod localai;
 mod search;
 mod secrets;
 mod share;
@@ -353,20 +359,60 @@ fn skills_in(dir: &Path, scope: &str, out: &mut Vec<Skill>) {
     }
 }
 
-/// Lists skills in the folders Lumo Code reads: its own home (~/.lumo/skills) and,
-/// for a project, its .lumo/skills, .agents/skills and .claude/skills.
+/// Prompt templates (`<name>.md`, used as `/name`): scope "prompt", or
+/// "prompt:<plugin>".
+fn prompts_in(dir: &Path, scope: &str, out: &mut Vec<Skill>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let file = entry.path();
+        if file.extension().is_none_or(|x| x != "md") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        let (name, description) = parse_front_matter(&text);
+        let first = prompt_body(&text).lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().chars().take(120).collect::<String>();
+        out.push(Skill {
+            name: name.unwrap_or_else(|| file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()),
+            description: description.unwrap_or(first),
+            path: file.to_string_lossy().into_owned(),
+            scope: scope.to_string(),
+        });
+    }
+}
+
+/// A prompt template without its front matter.
+fn prompt_body(text: &str) -> &str {
+    text.strip_prefix("---").and_then(|rest| rest.split_once("\n---").map(|(_, body)| body.trim_start_matches(['-', '\r', '\n']))).unwrap_or(text)
+}
+
+/// Lists skills in the folders Lumo Code reads: its own home (~/.lumo/skills), your
+/// plugins' skills and, for a project, its .lumo/skills, .agents/skills and
+/// .claude/skills; and prompt templates (~/.lumo/prompts, your plugins', a project's
+/// .lumo/prompts). Yours win over a plugin's of the same name, as in Lumo Code.
 #[tauri::command]
 fn list_skills(cwd: Option<String>) -> Vec<Skill> {
     let mut out = Vec::new();
     if let Some(home) = lumo_home() {
         skills_in(&home.join("skills"), "global", &mut out);
+        prompts_in(&home.join("prompts"), "prompt", &mut out);
     }
     if let Some(dir) = cwd.filter(|d| !d.is_empty()) {
         let root = PathBuf::from(dir);
         for sub in [".lumo/skills", ".agents/skills", ".claude/skills"] {
             skills_in(&root.join(sub), "project", &mut out);
         }
+        prompts_in(&root.join(".lumo/prompts"), "prompt", &mut out);
     }
+    for p in plugins::plugins() {
+        if let Some(d) = p.folder("skills") {
+            skills_in(&d, &format!("plugin:{}", p.name), &mut out);
+        }
+        if let Some(d) = p.folder("prompts") {
+            prompts_in(&d, &format!("prompt:{}", p.name), &mut out);
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|s| seen.insert((s.scope.starts_with("prompt"), s.name.clone())));
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     out
 }
@@ -374,9 +420,15 @@ fn list_skills(cwd: Option<String>) -> Vec<Skill> {
 /// A skill for the own engine (direct.ts): its SKILL.md, with a list of the other
 /// files in its folder; or with `file`, one of those. Only skills `list_skills`
 /// finds, and only files inside the skill's folder.
+/// With `prompt`, a prompt template's text instead (front matter left out).
 #[tauri::command]
-fn skill_read(cwd: Option<String>, name: String, file: Option<String>) -> Result<String, String> {
-    let skill = list_skills(cwd).into_iter().find(|s| s.name == name).ok_or_else(|| format!("skill-unknown: {name}"))?;
+fn skill_read(cwd: Option<String>, name: String, file: Option<String>, prompt: Option<bool>) -> Result<String, String> {
+    let prompt = prompt.unwrap_or(false);
+    let skill = list_skills(cwd).into_iter().find(|s| s.name == name && s.scope.starts_with("prompt") == prompt).ok_or_else(|| format!("skill-unknown: {name}"))?;
+    if prompt {
+        let text = std::fs::read_to_string(&skill.path).map_err(|e| e.to_string())?;
+        return Ok(prompt_body(&text).to_string());
+    }
     let dir = Path::new(&skill.path).parent().ok_or("skill-unknown")?.canonicalize().map_err(|e| e.to_string())?;
     let read = |p: &Path| -> Result<String, String> {
         let meta = std::fs::metadata(p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -409,9 +461,14 @@ fn skill_read(cwd: Option<String>, name: String, file: Option<String>) -> Result
     Ok(text)
 }
 
+/// `list_skills` for the dev tools (vault_cli).
+pub fn skills_json(cwd: Option<String>) -> serde_json::Value {
+    serde_json::to_value(list_skills(cwd)).unwrap_or_default()
+}
+
 /// `skill_read` for the dev tools (vault_cli).
-pub fn skill_text(cwd: Option<String>, name: String, file: Option<String>) -> Result<String, String> {
-    skill_read(cwd, name, file)
+pub fn skill_text(cwd: Option<String>, name: String, file: Option<String>, prompt: Option<bool>) -> Result<String, String> {
+    skill_read(cwd, name, file, prompt)
 }
 
 /// Makes a new skill folder with a SKILL.md and returns the file's path.
@@ -520,6 +577,14 @@ pub fn run() {
             create_skill,
             skill_read,
             web::web_fetch,
+            plugins::plugin_hooks,
+            plugins::plugins_overview,
+            localai::local_ai_status,
+            localai::local_ai_sort,
+            localai::local_ai_download,
+            localai::local_ai_cancel,
+            localai::local_ai_remove,
+            localai::local_ai_measure,
             github::github_login_start,
             github::github_login_finish,
             github::github_login_cancel,
@@ -633,11 +698,20 @@ mod tests {
         std::fs::write(skill.join("ref/words.md"), "hoi").unwrap();
         std::fs::write(root.join("secret.txt"), "no").unwrap();
         let cwd = Some(root.to_string_lossy().into_owned());
-        let text = super::skill_read(cwd.clone(), "greet".into(), None).unwrap();
+        let text = super::skill_read(cwd.clone(), "greet".into(), None, None).unwrap();
         assert!(text.contains("Say hi.") && text.contains("ref/words.md"), "{text}");
-        assert_eq!(super::skill_read(cwd.clone(), "greet".into(), Some("ref/words.md".into())).unwrap(), "hoi");
-        assert!(super::skill_read(cwd.clone(), "greet".into(), Some("../../../secret.txt".into())).unwrap_err().starts_with("skill-no-file"));
-        assert!(super::skill_read(cwd, "other".into(), None).unwrap_err().starts_with("skill-unknown"));
+        assert_eq!(super::skill_read(cwd.clone(), "greet".into(), Some("ref/words.md".into()), None).unwrap(), "hoi");
+        assert!(super::skill_read(cwd.clone(), "greet".into(), Some("../../../secret.txt".into()), None).unwrap_err().starts_with("skill-no-file"));
+        assert!(super::skill_read(cwd.clone(), "other".into(), None, None).unwrap_err().starts_with("skill-unknown"));
+        // A prompt template of the same name: only as a prompt.
+        std::fs::create_dir_all(root.join(".lumo/prompts")).unwrap();
+        std::fs::write(root.join(".lumo/prompts/greet.md"), "---\ndescription: Greets\n---\nGreet $ARGUMENTS.\n").unwrap();
+        std::fs::write(root.join(".lumo/prompts/plain.md"), "Just do it.\n").unwrap();
+        let all = super::list_skills(cwd.clone());
+        assert!(all.iter().any(|s| s.name == "greet" && s.scope == "prompt" && s.description == "Greets"));
+        assert!(all.iter().any(|s| s.name == "plain" && s.description == "Just do it."));
+        assert!(super::skill_read(cwd.clone(), "greet".into(), None, None).unwrap().contains("Say hi."));
+        assert_eq!(super::skill_read(cwd, "greet".into(), None, Some(true)).unwrap().trim(), "Greet $ARGUMENTS.");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -44,7 +44,7 @@ const vaultState = path.join(tmpdir(), `mindbench-dev-sync-${Buffer.from(lumoHom
 let vaultProc = null;
 const vaultWaiting = [];
 async function vaultCall({ dir, device, pass, ...req }) {
-  const root = req.cmd.startsWith("guard_") || req.cmd.startsWith("engine_") || req.cmd.startsWith("mcp_") || ["skill_read", "web_fetch", "web_search", "github_save"].includes(req.cmd) || (req.cmd.startsWith("remote_") && !dir) ? "" : syncRoot(dir);
+  const root = req.cmd.startsWith("guard_") || req.cmd.startsWith("engine_") || req.cmd.startsWith("mcp_") || req.cmd.startsWith("local_ai_") || ["skill_read", "web_fetch", "web_search", "github_save", "list_skills", "plugin_hooks", "plugins_overview"].includes(req.cmd) || (req.cmd.startsWith("remote_") && !dir) ? "" : syncRoot(dir);
   pass ??= devPass;
   if (!pass && !["choose", "people"].includes(req.cmd)) throw "sync-no-passphrase";
   if (!vaultProc) {
@@ -137,16 +137,6 @@ function frontMatter(text) {
   }
   flush();
   return out;
-}
-
-function skillsIn(dir, scope, out) {
-  if (!existsSync(dir)) return;
-  for (const name of readdirSync(dir)) {
-    const file = path.join(dir, name, "SKILL.md");
-    if (!existsSync(file)) continue;
-    const fm = frontMatter(readFileSync(file, "utf8"));
-    out.push({ name: fm.name ?? name, description: fm.description ?? "", path: file, scope });
-  }
 }
 
 const claudeHome = process.env.CLAUDE_CONFIG_DIR ?? path.join(home, ".claude");
@@ -349,12 +339,10 @@ const commands = {
     const r = spawnSync(bin, args, { cwd: cwd || undefined, encoding: "utf8", env: { ...process.env, NO_COLOR: "1" }, stdio: ["ignore", "pipe", "pipe"] });
     return { code: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
   },
-  list_skills: ({ cwd }) => {
-    const out = [];
-    skillsIn(path.join(lumoHome, "skills"), "global", out);
-    if (cwd) for (const sub of [".lumo/skills", ".agents/skills", ".claude/skills"]) skillsIn(path.join(cwd, sub), "project", out);
-    return out.sort((a, b) => a.name.localeCompare(b.name));
-  },
+  // Skills, prompt templates and your plugins: the real lib.rs and plugins.rs.
+  list_skills: ({ cwd }) => vaultCall({ cmd: "list_skills", cwd, pass: "-" }),
+  plugins_overview: () => vaultCall({ cmd: "plugins_overview", pass: "-" }),
+  plugin_hooks: ({ event, cwd, input }) => vaultCall({ cmd: "plugin_hooks", event, cwd, input, pass: "-" }),
   lumo_config: () => {
     try {
       const c = JSON.parse(readFileSync(path.join(lumoHome, "config.json"), "utf8"));
@@ -593,7 +581,14 @@ const commands = {
   },
   engine_context: ({ cwd }) => vaultCall({ cmd: "engine_context", cwd, pass: "-" }),
   engine_sessions: ({ cwd }) => vaultCall({ cmd: "engine_sessions", cwd, pass: "-" }),
-  engine_session_read: ({ cwd, id }) => vaultCall({ cmd: "engine_session_read", cwd, id, pass: "-" }),
+  // The small local AI: the model at $MINDBENCH_MODEL (never downloaded or removed here).
+  local_ai_status: () => vaultCall({ cmd: "local_ai_status", pass: "-" }),
+  local_ai_sort: ({ question }) => vaultCall({ cmd: "local_ai_sort", question, pass: "-" }),
+  local_ai_measure: () => vaultCall({ cmd: "local_ai_measure", pass: "-" }),
+  local_ai_download: () => null,
+  local_ai_cancel: () => null,
+  local_ai_remove: () => null,
+  engine_session_read: ({ cwd, id, sizeOnly }) => vaultCall({ cmd: "engine_session_read", cwd, id, sizeOnly, pass: "-" }),
   engine_session_append: ({ cwd, id, lines }) => vaultCall({ cmd: "engine_session_append", cwd, id, lines, pass: "-" }),
   // The sync folder on a WebDAV server (remote.rs); the password stays in this process.
   remote_dir: async ({ url }) => {
@@ -710,9 +705,14 @@ const commands = {
       // "!tool name {args}" lines: one call per step, in this order, within one turn.
       const lastUser = messages.findLastIndex((x) => x.role === "user");
       const steps = [...String(messages[lastUser]?.content ?? "").matchAll(/^!tool (\S+)[ \t]*(.*)$/gm)];
-      const done = messages.slice(lastUser + 1).filter((x) => x.role === "tool").length;
+      const done = messages.slice(lastUser + 1).filter((x) => x.role === "assistant" && x.tool_calls?.length).length;
       const m = steps[done];
-      if (m) return { model, input: 20 * messages.length, output: 10, cancelled: false, finish: "tool_calls", tool_calls: [{ id: "call_" + Date.now(), name: m[1], arguments: (m[2] || "{}").replaceAll("{{DATA}}", "geheim") }] };
+      // "!tool a {…} ;; b {…}": several calls in one reply.
+      const calls = m && `${m[1]} ${m[2]}`.split(/\s*;;\s*/).map((c, i) => {
+        const [, name, args] = /^(\S+)\s*(.*)$/.exec(c.trim());
+        return { id: `call_${Date.now()}_${i}`, name, arguments: (args || "{}").replaceAll("{{DATA}}", "geheim") };
+      });
+      if (m) return { model, input: 20 * messages.length, output: 10, cancelled: false, finish: "tool_calls", tool_calls: calls };
       if (lastMsg.role === "tool") {
         const reply = `(nep) Tool-resultaat ontvangen: ${String(lastMsg.content).slice(0, 200)}`;
         emit("chat-delta", { id, text: reply });

@@ -44,6 +44,9 @@ export interface Settings {
   /** AIs left on "all work" go by their size: small models get light work, big ones
    *  heavy work (tasks.ts `sizeOf`). */
   bySize: boolean;
+  /** The small AI on this computer (localAi.ts) helps sort questions as light or
+   *  heavy work. Per device: the model is downloaded on each. */
+  localAi: boolean;
   /** Folder the user syncs between devices (Syncthing, Nextcloud…); "" = off. */
   syncDir: string;
   /** The sync folder on a WebDAV server instead (remote.ts); "" = a folder as above.
@@ -87,6 +90,7 @@ const defaults: Settings = {
   freeFirst: true,
   paidUse: "yes",
   bySize: true,
+  localAi: false,
   syncDir: "",
   syncUrl: "",
   syncUser: "",

@@ -67,6 +67,6 @@ describe("free allowance left", () => {
       { provider: "gemini", model: "gemini-2.5-flash" },
     ];
     const total = freeToday(chain, [], now);
-    expect(total).toEqual({ ais: 4, requests: 100 + 100 + 50, tokens: 400_000, unknown: 1 });
+    expect(total).toEqual({ ais: 4, requests: 100 + 100 + 50, tokens: 400_000, unknown: 1, counted: 3 });
   });
 });

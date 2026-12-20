@@ -58,6 +58,8 @@ export const usage = reactive({
   thisWeek: empty(),
   month: empty(),
   byProvider: {} as Record<string, Totals>,
+  /** Today, per provider (all AIs, all devices' records this device knows). */
+  todayByProvider: {} as Record<string, Totals>,
   /** Tokens per day for the last 14 days, oldest first. */
   days: [] as { date: string; tokens: number; calls: number }[],
   limits: null as Record<string, unknown> | null,
@@ -115,7 +117,7 @@ export function summarise(records: UsageRecord[], now = new Date()) {
   const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const today0 = startOfDay(now);
   const dayMs = 86_400_000;
-  const out = { today: empty(), week: empty(), thisWeek: empty(), month: empty(), byProvider: {} as Record<string, Totals>, days: [] as typeof usage.days };
+  const out = { today: empty(), week: empty(), thisWeek: empty(), month: empty(), byProvider: {} as Record<string, Totals>, todayByProvider: {} as Record<string, Totals>, days: [] as typeof usage.days };
   const dayKey = (ts: number) => {
     const d = new Date(ts);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -127,7 +129,10 @@ export function summarise(records: UsageRecord[], now = new Date()) {
     t.calls += 1;
   };
   for (const r of records) {
-    if (r.ts >= today0) add(out.today, r);
+    if (r.ts >= today0) {
+      add(out.today, r);
+      add((out.todayByProvider[r.provider] ??= empty()), r);
+    }
     if (r.ts >= today0 - 6 * dayMs) add(out.week, r);
     if (r.ts >= weekStart(now).getTime()) add(out.thisWeek, r);
     if (r.ts >= today0 - 29 * dayMs) {
@@ -286,6 +291,10 @@ export interface LimitRow {
   reset: string;
   /** Amounts, e.g. "3.4k / 100k tokens". */
   detail: string;
+  /** For the small card: a shorter label. */
+  short?: string;
+  /** A free AI with no known limit that wasn't used today: the card leaves it out. */
+  idle?: boolean;
 }
 
 const time = (d: Date) => d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -343,6 +352,7 @@ function freeRows(tr: Translate, now: Date): LimitRow[] {
     };
     const most = (a: number | null, b: number | null) => (a === null ? b : b === null ? a : Math.max(a, b));
     const hitUntil = s.hit ? (s.hit.until ? tr("limitUsedUp", { t: time(new Date(s.hit.until)) }) : tr("limitUsedUpNow")) : "";
+    const known = !!(s.limit.rpd || s.limit.tpd);
     const out: LimitRow[] = [
       {
         id: `free-${s.group}-day`,
@@ -350,12 +360,16 @@ function freeRows(tr: Translate, now: Date): LimitRow[] {
         pct: s.hit && s.hit.until === s.dayResets ? 100 : most(share(s.used.rpd, s.limit.rpd), share(s.used.tpd, s.limit.tpd)),
         reset: s.dayResets ? tr("resetsAt", { t: time(new Date(s.dayResets)) }) : tr("rolling24h"),
         detail: (hitUntil ? hitUntil + " · " : "") + amount("rpd", "tpd"),
+        // "Gemini · gemini-3.8-flash" says Gemini twice.
+        short: s.group.endsWith("/*") || !s.model.toLowerCase().includes(name.toLowerCase()) ? label : s.model.split("/").pop(),
+        idle: !known && !s.hit && s.used.rpd === 0,
       },
     ];
     if (s.used.rpm > 0 && (s.limit.rpm || s.limit.tpm))
       out.push({
         id: `free-${s.group}-min`,
         label: `${label} · ${tr("thisMinute")}`,
+        short: `${label} · ${tr("thisMinute")}`,
         pct: most(share(s.used.rpm, s.limit.rpm), share(s.used.tpm, s.limit.tpm)),
         reset: "",
         detail: amount("rpm", "tpm"),
@@ -388,6 +402,24 @@ export function limitRows(
   if (context && context.size > 0)
     rows.push({ id: "context", label: tr("sessionContext"), pct: Math.min(100, (context.used / context.size) * 100), reset: "", detail: `${fmtTokens(context.used)} / ${fmtTokens(context.size)}` });
   return rows;
+}
+
+/** The bars the small card in the sidebar shows of `rows` (limitRows): Lumo's own
+ *  limits, a free AI only once it is at least `from`% used (at most `max`, the
+ *  fullest; in the list's order), and today and this week only with a budget (the
+ *  card shows the totals of all AIs itself). */
+export function cardRows(rows: LimitRow[], max = 3, from = 50): LimitRow[] {
+  const free = rows.filter((r) => r.id.startsWith("free-") && r.pct !== null && r.pct >= from);
+  const fullest = new Set([...free].sort((a, b) => b.pct! - a.pct!).slice(0, max));
+  return rows.filter((r) => (r.id.startsWith("free-") ? fullest.has(r) : r.id === "day" || r.id === "week" ? r.pct !== null : true));
+}
+
+/** Today's tokens per AI (provider), most first: "Groq 30k". */
+export function todayPerAi(byProvider: Record<string, Totals>): { name: string; tokens: number; calls: number }[] {
+  return Object.entries(byProvider)
+    .map(([p, t]) => ({ name: PROVIDER_NAMES[p] ?? (p || "Lumo"), tokens: t.input + t.output, calls: t.calls }))
+    .filter((x) => x.tokens > 0 || x.calls > 0)
+    .sort((a, b) => b.tokens - a.tokens);
 }
 
 /** Colour band for a share used: calm, getting close, (almost) full. */
