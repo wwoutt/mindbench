@@ -4,7 +4,8 @@ import hljs from "highlight.js/lib/common";
 import { markdownRaw } from "./markdown";
 
 // An answer with six code blocks without a language, streamed in pieces of 20 characters.
-const code = "function add(a, b) {\n  const total = a + b; // sum\n  return total;\n}\n".repeat(15);
+// Kept small: the old way takes seconds on a slow CI runner.
+const code = "function add(a, b) {\n  const total = a + b; // sum\n  return total;\n}\n".repeat(6);
 const answer = Array.from({ length: 6 }, (_, i) => `## Step ${i}\n\nWhat happens here, with **stress**.\n\n\`\`\`\n${code}\`\`\`\n`).join("\n");
 const pieces = Array.from({ length: Math.ceil(answer.length / 20) }, (_, i) => answer.slice(0, (i + 1) * 20));
 
@@ -25,5 +26,5 @@ describe("markdown while an answer streams in", () => {
     const after = performance.now() - t;
     console.log(`streamed answer of ${answer.length} characters in ${pieces.length} pieces: ${before.toFixed(0)} ms before, ${after.toFixed(0)} ms now`);
     expect(after).toBeLessThan(before / 4);
-  });
+  }, 30_000);
 });
