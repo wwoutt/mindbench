@@ -3,7 +3,7 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
-## Unreleased
+## 1.0.0
 
 - **A small AI on this computer helps route questions** (desktop, off by default):
   Settings → Small AI on this computer helps split light and heavy work downloads
