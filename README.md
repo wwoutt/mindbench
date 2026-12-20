@@ -135,7 +135,7 @@ refused.
    | Fedora, openSUSE | `Mindbench-x.y.z-1.x86_64.rpm` | yes |
    | Windows | `Mindbench_x.y.z_x64-setup.exe` or `.msi` | yes |
    | Windows, portable (no installing; a folder or USB stick) | `Mindbench_x.y.z_x64-portable.zip` | yes, in its own folder |
-   | macOS | `Mindbench_x.y.z_universal.dmg` | yes |
+   | macOS 10.15 or newer | `Mindbench_x.y.z_universal.dmg` | yes |
 
    For the AppImage: make it executable (`chmod +x Mindbench_*.AppImage`) and start
    it. [Gear Lever](https://flathub.org/apps/it.mijorus.gearlever) can add it to

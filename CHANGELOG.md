@@ -13,6 +13,8 @@ release text on GitHub and the "What's new" text Mindbench shows before updating
   On 100 test questions 83 are routed right instead of 56, and no heavy work goes to a
   small AI. A speed test shows how quick it is on your computer; the model leaves
   memory after five minutes without questions.
+- **macOS 10.15 (Catalina) or newer** is needed now (was 10.13): the small local
+  AI's llama.cpp uses parts of the system that came with 10.15.
 - **Faster answers in the own engine**:
   - With **Settings → Let the model think first** off (the default), thinking models
     (Gemini, Groq's gpt-oss, OpenAI's) are asked to think little, so the answer
