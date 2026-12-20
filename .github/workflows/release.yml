@@ -114,6 +114,12 @@ jobs:
           Compress-Archive -Path "portable/Mindbench" -DestinationPath $name
           npx tauri signer sign $name
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$name.sig")) { throw "signing the portable zip failed" }
+          # A second run for the same tag (a re-run, or a moved tag) finds the files of
+          # the first in the draft: take those off first, or the upload is refused.
+          $old = gh api "repos/${{ github.repository }}/releases/${{ steps.tauri.outputs.releaseId }}/assets?per_page=100" | ConvertFrom-Json
+          foreach ($a in $old | Where-Object { $_.name -in @($name, "$name.sig") }) {
+            gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$($a.id)"
+          }
           gh api -X POST "https://uploads.github.com/repos/${{ github.repository }}/releases/${{ steps.tauri.outputs.releaseId }}/assets?name=$name" `
             -H "Content-Type: application/zip" --input $name
           gh api -X POST "https://uploads.github.com/repos/${{ github.repository }}/releases/${{ steps.tauri.outputs.releaseId }}/assets?name=$name.sig" `
