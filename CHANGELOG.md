@@ -3,7 +3,7 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
-## Unreleased
+## 1.0.1
 
 - **Your MCP servers in Lumo Code conversations too**: with Settings → Engine on
   *Automatic* (Lumo Code installed) or *Lumo Code*, conversations didn't get the servers
