@@ -1,7 +1,7 @@
 {
   "name": "mindbench",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Desktop app for the Lumo Code coding agent, over the Agent Client Protocol",
   "license": "GPL-3.0-or-later",
   "type": "module",
