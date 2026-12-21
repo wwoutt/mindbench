@@ -306,10 +306,17 @@ const commands = {
     });
     return gen;
   },
-  agent_send: ({ id, line }) => {
+  agent_send: async ({ id, line, mcpHttp }) => {
     const a = agents.get(id);
     if (!a) throw "agent-not-running";
-    a.child.stdin.write(line + "\n");
+    // Your MCP servers go to Lumo Code when a session starts (mcp.rs with_acp_servers);
+    // the lines stay in order while that is looked up.
+    const fill = mcpHttp !== undefined && /"session\/(new|load)"/.test(line);
+    a.queue = (a.queue ?? Promise.resolve()).then(async () => {
+      const out = fill ? await vaultCall({ cmd: "mcp_acp_line", line, http: !!mcpHttp, pass: "-" }).catch(() => line) : line;
+      a.child.stdin.write(out + "\n");
+    });
+    await a.queue;
     return null;
   },
   agent_stop: ({ id }) => (agents.get(id)?.child.kill(), null),

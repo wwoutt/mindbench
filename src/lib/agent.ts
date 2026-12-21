@@ -42,6 +42,7 @@ import { firstWithRoom, nextAi, noteLimitError } from "./limits";
 import { costOf } from "./freeAis";
 import { fits, routing, taskKinds, type TaskKind } from "./tasks";
 import { guessTask } from "./localAi";
+import { autoSkill, type SkillInfo } from "./builtins";
 import { LONG_TASK_MS, notify } from "./notify";
 import { t } from "./i18n";
 
@@ -169,7 +170,9 @@ export class AgentConnection {
       return;
     }
     this.peer = new RpcPeer(
-      { send: (line) => call("agent_send", { id: this.key, line }) },
+      // mcpHttp: your MCP servers go along when a session starts (mcp.rs), web ones
+      // when Lumo Code takes them.
+      { send: (line) => call("agent_send", { id: this.key, line, mcpHttp: this.info?.agentCapabilities?.mcpCapabilities?.http ?? false }) },
       {
         onNotification: (m, p) => this.onNotification(m, p),
         onRequest: (m, p) => this.onRequest(m, p),
@@ -662,8 +665,13 @@ export class AgentConnection {
     if (!s.loaded) await this.loadSession(s.id);
     if (mode && s.state.currentModeId !== mode) await this.setOption(s, "mode", mode);
     if (moved) addNotice(s.state, "info", moved);
+    // A skill the question clearly asks for goes along (builtins.ts pickSkill); the
+    // own engine does this itself, Lumo Code reads "/name" itself.
+    const skill = this.ownIds.has(s.id) ? null : await autoSkill(this.cwd, text, await call<SkillInfo[]>("list_skills", { cwd: this.cwd }).catch(() => []));
+    if (skill) extra = [...extra, { type: "text", text: `\n\n${skill.text}` }];
     const refused = this.paidRefused(s);
     addUserMessage(s.state, text, shown);
+    if (skill) addNotice(s.state, "info", t("skillUsed", { name: skill.name }));
     if (refused) {
       addNotice(s.state, "warning", refused, t("paidNotSent"));
       return;

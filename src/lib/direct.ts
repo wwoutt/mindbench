@@ -19,7 +19,7 @@ import type { UseRecord } from "./limits";
 import { RpcError } from "./rpc";
 import { settings } from "./settings";
 import { blobOf, blobOfUrl, PHOTO_MAX, shrink, THUMB_MAX } from "./photos";
-import { builtinSpecs, FORGET, isBuiltin, REMEMBER, runBuiltin, SKILL_TOOL, skillsPrompt, WEB_FETCH, WEB_SEARCH, withSkill, type SkillInfo } from "./builtins";
+import { autoSkill, builtinSpecs, FORGET, isBuiltin, REMEMBER, runBuiltin, SKILL_TOOL, skillsPrompt, WEB_FETCH, WEB_SEARCH, withSkill, type SkillInfo } from "./builtins";
 import { memory, memoryPrompt } from "./memory";
 import { isMcp, LOAD_SPEC, LOAD_TOOLS, loadTools, mcpCatalog, mcpError, mcpPlan, mcpSpecs, mcpTool, mcpTools, type McpApp, type McpCallOut, type McpTool } from "./mcp";
 import { CHANGES, CHAT_PROMPT, COMMAND_TOOL, type ProjectContext, describeTool, isMode, MAX_STEPS, MODES, modeOption, parseArgs, REFUSED_PLAN, REFUSED_USER, systemPrompt, toolsFor, type Mode } from "./engine";
@@ -881,8 +881,12 @@ export class DirectPeer {
     if (this.tools) this.project.set(c.id, project);
     this.mcp.set(c.id, mcp.tools);
     this.skills.set(c.id, skills);
-    const [skill, hooked] = await Promise.all([withSkill(this.tools ? c.cwd : "", text, skills), this.promptHooks(c, text)]);
+    const cwd = this.tools ? c.cwd : "";
+    const [picked, auto, hooked] = await Promise.all([withSkill(cwd, text, skills), autoSkill(cwd, text, skills), this.promptHooks(c, text)]);
     if (hooked === null) return { stopReason: "end_turn" };
+    // Picked from the / menu, else one the question clearly asks for (pickSkill).
+    const skill = picked || auto?.text || "";
+    if (!picked && auto) this.update(c.id, { sessionUpdate: "notice", severity: "info", title: t("skillUsed", { name: auto.name }) });
     const extra = [skill, hooked].filter(Boolean).join("\n\n");
     for (const p of mcp.errors) {
       const seen = `${c.id}\n${p.server}\n${p.error}`;

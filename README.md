@@ -171,6 +171,14 @@ database. Lumo Code has its own; with **Skills & plugins → MCP servers → MCP
 Mindbench's own engine** the AIs Mindbench talks to itself get them too, in Chat and in
 Code, without Lumo Code.
 
+Conversations that run in Lumo Code (Settings → Engine on *Automatic* with Lumo Code
+installed, or on *Lumo Code*) get the servers of this list too: Mindbench hands the
+ones that are on to Lumo Code when a conversation starts or opens, with their secrets
+filled in by Mindbench itself (they never pass through the window). Lumo Code then sends
+all their tools with every question, so a server with many tools (Home Assistant has
+about 85) is heavy for a small AI; the own engine sends a short list and loads tools
+when they're needed.
+
 - **Adding one**: a name, and a URL (a server on the network) or the command that
   starts it on this computer (e.g. `npx -y @modelcontextprotocol/server-memory`), with
   headers (`Authorization: Bearer …`; a token on a line of its own counts as that) or
@@ -239,6 +247,12 @@ any AI that can use tools (in Chat and in Code):
   AI by name and description; it loads one with its `skill` tool when a task fits,
   and can read the skill's other files too (only those). Picking a skill from the `/`
   menu sends its text along with the question, so that works with AIs without tools too.
+  A question that clearly asks for a skill gets it along by itself, in the own engine
+  and in Lumo Code: one that names the skill ("lees deze PDF" for `pdf`), or says a
+  phrase the skill's description quotes ("caveman mode"). A skill named after an
+  everyday word (`docs`, `morning`) only goes along with the word "skill" next to it.
+  The conversation shows which skill was used; for other questions the AI picks from the
+  list itself.
 - **Memory**: Mindbench remembers short facts about you across conversations ("Works
   with Vue and Rust", "Answers in Dutch"). The AI adds one with its `remember` tool
   when you tell it something lasting or ask it to remember something (you see that as

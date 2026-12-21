@@ -254,7 +254,13 @@ fn agent_start(
 }
 
 #[tauri::command]
-fn agent_send(agents: State<'_, Agents>, id: String, line: String) -> Result<(), String> {
+fn agent_send(app: tauri::AppHandle, agents: State<'_, Agents>, id: String, line: String, mcp_http: Option<bool>) -> Result<(), String> {
+    // Your MCP servers go to Lumo Code too, when a session starts (mcp.rs); their
+    // secrets are filled in here, so they never pass through the page.
+    let line = match mcp_http {
+        Some(http) if mcp::ready(&app).is_ok() => mcp::with_acp_servers(&line, http),
+        _ => line,
+    };
     let mut map = agents.0.lock().map_err(|e| e.to_string())?;
     let proc_ = map.get_mut(&id).ok_or("agent-not-running")?;
     proc_

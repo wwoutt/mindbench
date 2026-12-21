@@ -3,6 +3,18 @@
 What changed in each version of Mindbench. The text under a version is also the
 release text on GitHub and the "What's new" text Mindbench shows before updating.
 
+## Unreleased
+
+- **Your MCP servers in Lumo Code conversations too**: with Settings → Engine on
+  *Automatic* (Lumo Code installed) or *Lumo Code*, conversations didn't get the servers
+  of Skills & plugins → MCP servers (your Home Assistant, GitHub), so the AI fell back
+  to searching files. Mindbench now hands the ones that are on to Lumo Code when a
+  conversation starts or opens, with their secrets filled in by the app itself.
+- **Skills go along by themselves**: a question that names a skill ("lees deze PDF")
+  or says a phrase from its description ("caveman mode") gets that skill's text along,
+  in the own engine and in Lumo Code; the conversation says which one. Other skills stay
+  in the list the AI picks from, now with a firmer nudge to use one that fits.
+
 ## 1.0.0
 
 - **A small AI on this computer helps route questions** (desktop, off by default):

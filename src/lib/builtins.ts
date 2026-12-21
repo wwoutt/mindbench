@@ -83,15 +83,15 @@ export function builtinSpecs(skills: SkillInfo[], web: boolean): ToolSpec[] {
   return [...(skills.length ? [SKILL_SPEC] : []), ...(web ? WEB_SPECS : []), ...(memory.on ? MEMORY_SPECS : [])];
 }
 
-/** The list of skills for the instructions (names and what each is for), at most
- *  `maxChars` long: past that only names, and past that only how many more. */
 /** A prompt template (`/name` in the menu), not a skill for the AI. */
 export const isPrompt = (s: SkillInfo) => s.scope.startsWith("prompt");
 
+/** The list of skills for the instructions (names and what each is for), at most
+ *  `maxChars` long: past that only names, and past that only how many more. */
 export function skillsPrompt(all: SkillInfo[], maxChars = 6_000): string {
   const skills = all.filter((s) => !isPrompt(s));
   if (!skills.length) return "";
-  let out = `The user's skills. When a task fits one, load it with the ${SKILL_TOOL} tool first and follow it:`;
+  let out = `The user's skills. When one fits a task, even unnamed, load it with the ${SKILL_TOOL} tool first and follow it:`;
   let i = 0;
   for (; i < skills.length; i++) {
     const line = `\n- ${skills[i].name}: ${(skills[i].description || "").replace(/\s+/g, " ").slice(0, 160)}`;
@@ -107,6 +107,54 @@ export function skillsPrompt(all: SkillInfo[], maxChars = 6_000): string {
   }
   if (names.endsWith(",")) out += names.slice(0, -1);
   return i < skills.length ? `${out}\n(and ${skills.length - i} more)` : out;
+}
+
+/** Everyday words that are also skill names: such a name alone doesn't pick it. */
+const COMMON = new Set(["doc", "docs", "morning", "help", "init", "run", "plan", "review", "test", "tests", "notes", "mail", "email", "chat", "code", "web", "search", "data", "report", "memory", "stats", "commit", "design", "research", "browser", "skill", "skills", "build", "deploy", "release", "loop"]);
+/** A skill's text that goes along whole; past this, its start. */
+const SKILL_MAX = 12_000;
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Whether `phrase` is in `text` as whole words. */
+const hasWords = (text: string, phrase: string) => new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRe(phrase)}($|[^\\p{L}\\p{N}])`, "u").test(text);
+
+/** The phrases a skill's description quotes as what the user may say ("caveman mode"). */
+export function triggers(description: string): string[] {
+  return [...description.matchAll(/["\u201c]([^"\u201c\u201d\n]{3,60})["\u201d]/g)].map((m) => m[1].trim().toLowerCase()).filter((p) => p.length >= 3 && !p.startsWith("/"));
+}
+
+/** The skill a question clearly asks for without the / menu: it names the skill
+ *  (an everyday-word name only together with "skill"), or says one of the phrases
+ *  its description gives for it. Else null: the AI decides from the list. */
+export function pickSkill(text: string, skills: SkillInfo[]): SkillInfo | null {
+  const q = text.toLowerCase().replace(/\s+/g, " ").trim();
+  if (!q || q.startsWith("/")) return null;
+  const saysSkill = /\bskills?\b/.test(q);
+  let best: { s: SkillInfo; score: number } | null = null;
+  for (const s of skills) {
+    if (isPrompt(s)) continue;
+    const name = s.name.toLowerCase();
+    let score = 0;
+    const named = [name, name.replace(/[-_]+/g, " ")].some((n) => n.length >= 3 && hasWords(q, n));
+    if (named && (saysSkill || /[-_]/.test(name) || !COMMON.has(name))) score = 3;
+    for (const p of triggers(s.description || "")) if (hasWords(q, p)) score = Math.max(score, 2 + p.length / 100);
+    if (score >= 2 && (!best || score > best.score)) best = { s, score };
+  }
+  return best?.s ?? null;
+}
+
+/** The text of the skill a question clearly asks for (pickSkill), to go along with
+ *  it; null when none. */
+export async function autoSkill(cwd: string, text: string, skills: SkillInfo[]): Promise<{ name: string; text: string } | null> {
+  const skill = pickSkill(text, skills);
+  if (!skill) return null;
+  const body = await call<string>("skill_read", { cwd: cwd || null, name: skill.name, file: null }).catch(() => null);
+  if (body === null) return null;
+  const whole = body.length <= SKILL_MAX;
+  return {
+    name: skill.name,
+    text: `--- The skill "${skill.name}" fits this question (picked by Mindbench); follow it.\n${whole ? body : `${body.slice(0, SKILL_MAX)}\n[… cut; the ${SKILL_TOOL} tool gives it whole]`}`,
+  };
 }
 
 /** A question that starts with "/<skill>" (the / menu): the skill's text, to go

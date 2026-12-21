@@ -8,7 +8,7 @@ vi.mock("./bridge", () => ({ call: vi.fn(), on: vi.fn() }));
 vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
 
 const { fromLines, knownUrl, newLines, smallerImages, withinBudget } = await import("./direct");
-const { skillsPrompt } = await import("./builtins");
+const { pickSkill, skillsPrompt, triggers } = await import("./builtins");
 const { useDirect } = await import("./engineMode");
 
 const ai = { provider: "groq", model: "openai/gpt-oss-120b" };
@@ -102,6 +102,31 @@ describe("what fits a request", () => {
     expect(text).toContain("More skills (by name):");
     expect(text).toMatch(/\(and \d+ more\)$/);
     expect(skillsPrompt(skills.slice(0, 2))).not.toContain("more");
+  });
+
+  it("picks a skill the question clearly asks for, not one an everyday word names", () => {
+    const sk = (name: string, description: string, scope = "global") => ({ name, description, path: "", scope });
+    const skills = [
+      sk("caveman", 'Short answers. Use when user says "caveman mode", "less tokens" or "be brief".'),
+      sk("pdf", "Anything with PDF files."),
+      sk("deep-research", "Research across many sources."),
+      sk("docs", "Editable docs people share."),
+      sk("morning", "The morning brief."),
+      sk("review", "A review template.", "prompt"),
+    ];
+    const pick = (q: string) => pickSkill(q, skills)?.name ?? null;
+    expect(pick("Kun je dit in caveman mode zeggen?")).toBe("caveman");
+    expect(pick("less tokens please")).toBe("caveman");
+    expect(pick("lees deze PDF en vat samen")).toBe("pdf");
+    expect(pick("doe een deep research naar lokale AI")).toBe("deep-research");
+    expect(pick("gebruik de docs skill")).toBe("docs");
+    // Everyday words, a prompt template, the / menu, a word inside another: no.
+    expect(pick("update de docs van het project")).toBeNull();
+    expect(pick("goede morning")).toBeNull();
+    expect(pick("review this")).toBeNull();
+    expect(pick("/pdf maak er een")).toBeNull();
+    expect(pick("pdfjs werkt niet")).toBeNull();
+    expect(triggers('Say "caveman mode" or "/caveman" or “be brief”.')).toEqual(["caveman mode", "be brief"]);
   });
 });
 

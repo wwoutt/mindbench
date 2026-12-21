@@ -406,6 +406,53 @@ pub fn import_lumo() -> Result<Imported, String> {
     Ok(out)
 }
 
+/// Your servers for Lumo Code, as ACP's `mcpServers` of `session/new` and
+/// `session/load`, secrets filled in: the ones of your list that are on (Lumo Code
+/// starts its plugins' servers itself), web servers only when it takes them
+/// (`http`). One with a secret that isn't stored is left out.
+pub fn acp_servers(http: bool) -> Vec<Value> {
+    let Ok(list) = read_list() else { return vec![] };
+    list.iter()
+        .filter(|(_, cfg)| !cfg.get("disabled").and_then(Value::as_bool).unwrap_or(false))
+        .filter_map(|(name, cfg)| acp_server(name, cfg, http))
+        .collect()
+}
+
+fn acp_server(name: &str, cfg: &Value, http: bool) -> Option<Value> {
+    let field = |k: &str| cfg.get(k).and_then(Value::as_str).map(|v| resolve(name, v));
+    let pairs = |k: &str| -> Option<Vec<Value>> {
+        let Some(o) = cfg.get(k).and_then(Value::as_object) else { return Some(vec![]) };
+        o.iter().map(|(k, v)| resolve(name, v.as_str().unwrap_or("")).ok().map(|v| json!({ "name": k, "value": v }))).collect()
+    };
+    if let Some(url) = field("url") {
+        return http.then(|| Some(json!({ "type": "http", "name": name, "url": url.ok()?, "headers": pairs("headers")? }))).flatten();
+    }
+    let command = field("command")?.ok()?;
+    let args: Vec<String> = cfg.get("args").and_then(Value::as_array).map(|a| a.iter().map(|v| resolve(name, v.as_str().unwrap_or("")).ok()).collect()).unwrap_or(Some(vec![]))?;
+    Some(json!({ "name": name, "command": command, "args": args, "env": pairs("env")? }))
+}
+
+/// `line` (a message to Lumo Code) with your servers in it when it starts or loads
+/// a session without any; else unchanged.
+pub fn with_acp_servers(line: &str, http: bool) -> String {
+    if !line.contains("\"session/new\"") && !line.contains("\"session/load\"") {
+        return line.to_string();
+    }
+    let Ok(mut msg) = serde_json::from_str::<Value>(line) else { return line.to_string() };
+    let starts = matches!(msg.get("method").and_then(Value::as_str), Some("session/new" | "session/load"));
+    match msg.get_mut("params").and_then(|p| p.get_mut("mcpServers")) {
+        Some(Value::Array(list)) if starts && list.is_empty() => {
+            let ours = acp_servers(http);
+            if ours.is_empty() {
+                return line.to_string();
+            }
+            *list = ours;
+            msg.to_string()
+        }
+        _ => line.to_string(),
+    }
+}
+
 // ---------------------------------------------------------------- talking
 
 #[derive(Debug)]
@@ -1466,6 +1513,32 @@ mod tests {
         assert!(rt(tools()).unwrap().errors.iter().any(|e| e.server == "old" && e.error == "needs-secret:test_token"));
         set_secret("old", "test_token", "t0ken").unwrap();
         assert!(rt(tools()).unwrap().errors.iter().all(|e| e.server != "old"));
+
+        // For Lumo Code: secrets filled in, web servers only when it takes them, one
+        // that's off or misses a secret left out; other messages as they were.
+        let names = |line: &str| -> Vec<String> {
+            let v: Value = serde_json::from_str(line).unwrap();
+            let mut n: Vec<String> = v["params"]["mcpServers"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap().to_string()).collect();
+            n.sort();
+            n
+        };
+        let start = r#"{"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":"/p","mcpServers":[]}}"#;
+        enable("webbad", false).unwrap();
+        secret_set("old", "test_token", None).unwrap();
+        assert_eq!(names(&with_acp_servers(start, true)), ["web", "webold"]);
+        set_secret("old", "test_token", "t0ken").unwrap();
+        let sent: Value = serde_json::from_str(&with_acp_servers(start, true)).unwrap();
+        assert_eq!(names(&sent.to_string()), ["old", "web", "webold"]);
+        let by = |n: &str| sent["params"]["mcpServers"].as_array().unwrap().iter().find(|s| s["name"] == n).unwrap().clone();
+        assert_eq!(by("webold")["type"], "http");
+        assert_eq!(by("webold")["headers"], json!([{ "name": "Authorization", "value": "Bearer t0ken" }]));
+        assert_eq!(by("old")["env"], json!([{ "name": "TEST_TOKEN", "value": "t0ken" }]));
+        assert!(by("old").get("type").is_none() && by("old")["command"].as_str().unwrap().contains("node"));
+        assert_eq!(names(&with_acp_servers(&start.replace("session/new", "session/load"), false)), ["old"]);
+        let own = r#"{"method":"session/new","params":{"mcpServers":[{"name":"x","command":"y","args":[],"env":[]}]}}"#;
+        assert_eq!(with_acp_servers(own, true), own);
+        let prompt = r#"{"method":"session/prompt","params":{"mcpServers":[]}}"#;
+        assert_eq!(with_acp_servers(prompt, true), prompt);
 
         CONNS.lock().unwrap().clear();
         let _ = std::fs::remove_dir_all(&dir);

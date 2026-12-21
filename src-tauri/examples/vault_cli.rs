@@ -39,6 +39,7 @@ fn mcp_cmd(cmd: &str, req: &Value) -> Result<Value, String> {
         "mcp_list" => to(mcp::list()),
         "mcp_add" => to(mcp::add(&s("name"), &s("url"), &s("command"), &pairs("headers"), &pairs("env"))),
         "mcp_remove" => to(mcp::remove(&s("name"))),
+        "mcp_acp_line" => Ok(json!(mcp::with_acp_servers(&s("line"), req["http"].as_bool().unwrap_or(false)))),
         "mcp_enable" => to(mcp::enable(&s("name"), req["on"].as_bool().unwrap_or(true))),
         "mcp_set_secret" => to(mcp::set_secret(&s("name"), &s("key"), &s("value"))),
         "mcp_import_lumo" => to(mcp::import_lumo()),
